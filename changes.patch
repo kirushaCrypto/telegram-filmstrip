@@ -20,10 +20,10 @@ index 4e4ec0a..2cddf57 100644
            {canSearch && (
 diff --git a/src/components/middle/search/VoiceSearch.scss b/src/components/middle/search/VoiceSearch.scss
 new file mode 100644
-index 0000000..8d02d4b
+index 0000000..5b18fe1
 --- /dev/null
 +++ b/src/components/middle/search/VoiceSearch.scss
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,210 @@
 +.VoiceSearch {
 +  --vs-ink: var(--color-text, #fff);
 +  --vs-sub: var(--color-text-secondary, #a4acb6);
@@ -48,8 +48,13 @@ index 0000000..8d02d4b
 +  box-shadow: 0 -12px 60px #0002;
 +  text-align: start;
 +
-+  &[open] { display: flex; flex-direction: column; animation: vs-in 220ms ease-out; }
-+  &::backdrop { background: rgb(0 0 0 / 40%); }
++  &[open] { display: flex; flex-direction: column; animation: vs-in .39s cubic-bezier(.22,.85,.23,1) both; }
++  &::backdrop { background: rgb(0 0 0 / 40%); animation: vs-dim .3s ease both; }
++  &.vs-closing {
++    pointer-events: none;
++    animation: vs-out .31s cubic-bezier(.57,.02,.72,.48) both;
++    &::backdrop { animation: vs-undim .3s ease both; }
++  }
 +  @media (min-width: 600px) {
 +    inset: 0;
 +    margin: auto;
@@ -116,6 +121,7 @@ index 0000000..8d02d4b
 +    i { font-size: 1rem; }
 +  }
 +  .vs-results {
++    animation: vs-list .32s cubic-bezier(.21,.76,.27,1) both;
 +    flex: 1;
 +    overflow-y: auto;
 +    overscroll-behavior: contain;
@@ -180,6 +186,14 @@ index 0000000..8d02d4b
 +    i { flex: 1; background: currentColor; border-radius: 2px; }
 +    .filled { color: var(--vs-link); }
 +    .vs-marker { position: absolute; width: 3px; height: 22px; background: #f4be49; }
++    .vs-playhead {
++      position: absolute;
++      height: 22px;
++      width: 2px;
++      border-radius: 2px;
++      background: var(--vs-ink);
++      box-shadow: 0 0 5px var(--vs-tint);
++    }
 +  }
 +  .vs-actions {
 +    margin: .68rem -.12rem 0;
@@ -196,10 +210,14 @@ index 0000000..8d02d4b
 +  .vs-progress { height: 2px; background: var(--vs-tint); width: 30%; animation: vs-scan 1.2s ease infinite; }
 +  .vs-error { width: 100%; color: var(--vs-link); min-height: 3rem; }
 +  @media (prefers-reduced-motion: reduce) {
-+    &[open], .vs-progress { animation: none; }
++    &[open], &[open]::backdrop, .vs-progress, .vs-results { animation: none; }
 +  }
 +}
-+@keyframes vs-in { from { opacity: .6; transform: translateY(28%); } }
++@keyframes vs-in { from { transform: translateY(102%); } to { transform: none; } }
++@keyframes vs-out { from { transform: none; } to { transform: translateY(102%); } }
++@keyframes vs-list { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
++@keyframes vs-dim { from { opacity: 0; } to { opacity: 1; } }
++@keyframes vs-undim { from { opacity: 1; } to { opacity: 0; } }
 +@keyframes vs-scan { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 +
 +.VoiceSearch .vs-intro {
@@ -218,10 +236,10 @@ index 0000000..8d02d4b
 +}
 diff --git a/src/components/middle/search/VoiceSearch.tsx b/src/components/middle/search/VoiceSearch.tsx
 new file mode 100644
-index 0000000..2437606
+index 0000000..7bdb3b5
 --- /dev/null
 +++ b/src/components/middle/search/VoiceSearch.tsx
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,444 @@
 +import { memo, useEffect, useMemo, useRef, useState } from '../../../lib/teact/teact';
 +import { getActions, getGlobal } from '../../../global';
 +
@@ -302,6 +320,7 @@ index 0000000..2437606
 +  const dialog = useRef<HTMLDialogElement>();
 +  const input = useRef<HTMLInputElement>();
 +  const player = useRef<HTMLAudioElement>();
++  const playhead = useRef<HTMLSpanElement>();
 +  const signature = messages.map(keyOf).join(',');
 +  const index = new Map(messages.map((m) => [keyOf(m), m]));
 +  const available = notes.filter((n) => index.has(n.key));
@@ -309,6 +328,22 @@ index 0000000..2437606
 +  const pending = Math.max(0, messages.length - available.length - issues);
 +
 +  const ready = consent === signature;
++
++  // Only the active playhead needs display-rate updates. Keep the results list
++  // on the much slower native timeupdate cadence.
++  useEffect(() => {
++    const audio = player.current;
++    const marker = playhead.current;
++    if (!playing || !audio || !marker) return undefined;
++    let frame: number;
++    const tick = () => {
++      if (audio !== player.current || !marker.isConnected) return;
++      marker.style.left = Math.min(100, audio.currentTime / Number(marker.dataset.duration) * 100) + '%';
++      frame = requestAnimationFrame(tick);
++    };
++    tick();
++    return () => cancelAnimationFrame(frame);
++  }, [active, playing]);
 +
 +  function stop() {
 +    const audio = player.current;
@@ -434,11 +469,21 @@ index 0000000..2437606
 +
 +  function jump(row: Row) {
 +    const { message, note, first } = row;
-+    dismiss();
-+    getActions().focusMessage({
-+      chatId: message.chatId, threadId, messageId: message.id,
-+      timestamp: Math.max(0.01, note.words[first].start - 0.18),
-+    });
++    const sheet = dialog.current;
++    if (!sheet || sheet.classList.contains('vs-closing')) return;
++    leavePreview();
++    function reveal() {
++      if (!sheet?.isConnected) return;
++      dismiss();
++      getActions().focusMessage({
++        chatId: message.chatId, threadId, messageId: message.id,
++        timestamp: Math.max(0.01, note.words[first].start - 0.18),
++      });
++    }
++    sheet.classList.add('vs-closing');
++    const exit = sheet.getAnimations?.().find((a) => 'animationName' in a && a.animationName === 'vs-out');
++    if (exit) void exit.finished.then(reveal, reveal);
++    else reveal();
 +  }
 +
 +  function bookmark(row: Row) {
@@ -470,6 +515,12 @@ index 0000000..2437606
 +    });
 +  }
 +
++  const chapterMatches = new Set<number>();
++  if (selected && query.trim()) {
++    for (const match of findMatches(selected.words, query)) {
++      for (let i = match.first; i <= match.last; i++) chapterMatches.add(i);
++    }
++  }
 +  const limit = 30;
 +  const [page, setPage] = useState(1);
 +  useEffect(() => setPage(1), [query, detail, saved, open]);
@@ -511,7 +562,8 @@ index 0000000..2437606
 +              {from > 0 && note.words[from - 1].text.match(/[^.!?]$/u) && '… '}
 +              {note.words.slice(from, to + 1).map((w, j) => (
 +                <span key={j}>{j && !w.join ? ' ' : ''}
-+                  {showMatch && j + from >= first && j + from <= last ? <mark>{w.text}</mark> : w.text}
++                  {(selected ? chapterMatches.has(j + from) : showMatch && j + from >= first && j + from <= last)
++                    ? <mark>{w.text}</mark> : w.text}
 +                </span>
 +              ))}
 +              {to < note.words.length - 1 && !/[.!?]$/u.test(note.words[to].text) && '…'}
@@ -522,6 +574,8 @@ index 0000000..2437606
 +                {bars.map((v, j) => <i key={j} className={j / bars.length <= pos / duration ? 'filled' : ''}
 +                  style={'height:' + Math.round(3 + 16 * v / 31) + 'px'} />)}
 +                <i className="vs-marker" style={'left:' + Math.min(99, 100 * hit.start / duration) + '%'} />
++                {isActive && <span className="vs-playhead" ref={playhead} data-duration={duration}
++                  style={'left:' + Math.min(100, 100 * pos / duration) + '%'} />}
 +              </span>
 +              <span>{clock(duration)}</span>
 +            </span>
@@ -586,7 +640,11 @@ index 0000000..2437606
 +                    <Icon name="search" />
 +                    <input ref={input} value={query} placeholder="Search spoken words" autoComplete="off"
 +                      aria-label="Search spoken words" maxLength={96}
-+                      onInput={(e) => { leavePreview(); setQuery(e.currentTarget.value); }} />
++                      onInput={(e) => {
++                        leavePreview();
++                        dialog.current?.querySelector('.vs-results')?.scrollTo(0, 0);
++                        setQuery(e.currentTarget.value);
++                      }} />
 +                    {query && <button type="button" aria-label="Clear" onClick={() => { leavePreview(); setQuery(''); input.current?.focus(); }}>
 +                      <Icon name="close-circle" />
 +                    </button>}
@@ -599,7 +657,7 @@ index 0000000..2437606
 +                  <span><Icon name="lock" />{pending ? 'Indexing on device' : 'On this device'}</span>
 +                </div>
 +                {pending > 0 && <div className="vs-progress" />}
-+                <div className="vs-results" key={detail + saved + query}>
++                <div className="vs-results" key={detail + saved + Boolean(query.trim())}>
 +                  {shown.map(renderRow)}
 +                  {shown.length < rows.length && (
 +                    <button type="button" className="vs-error" onClick={() => setPage(page + 1)}>Show more</button>

@@ -34,7 +34,12 @@ def run():
             print('Seconds',time.time()-start)
             print(page.locator('.VoiceSearch').inner_text())
             page.screenshot(path='/tmp/hits.png')
-            assert page.locator('mark').count()==2
+            assert page.locator('.VoiceSearch mark').all_text_contents() == ['Friday', 'Friday']
+            page.locator('.vs-query input').fill('photo shoot')
+            page.get_by_text('1 match', exact=True).wait_for()
+            assert page.locator('.vs-row[data-message="2"] mark').all_text_contents() == ['photo', 'shoot']
+            page.locator('.vs-query input').fill('Friday')
+            page.get_by_text('2 matches', exact=True).wait_for()
             page.keyboard.press('Escape')
             page.locator('.VoiceSearch').wait_for(state='detached')
             page.locator('.vs-trigger').click()
@@ -43,6 +48,10 @@ def run():
             print(page.locator('.VoiceSearch').inner_text())
             page.screenshot(path='/tmp/play.png')
             assert page.locator('.vs-current .vs-play[aria-label^="Pause"]').count() == 1
+            head = page.locator('.vs-current .vs-playhead')
+            before = head.bounding_box()['x']
+            page.wait_for_timeout(130)
+            assert head.bounding_box()['x'] > before
             page.locator('.vs-row[data-message="2"] .vs-bookmark').click()
             page.locator('[aria-label="Saved moments"]').click()
             page.get_by_text('Make task').click()
@@ -51,6 +60,8 @@ def run():
             page.locator('[aria-label="All voices"]').click()
             page.get_by_text('Chapters').last.click()
             page.get_by_text('Voice chapters').wait_for()
+            assert page.locator('.vs-row').filter(has_text='photo shoot').locator('mark').inner_text() == 'Friday'
+            page.wait_for_timeout(360)
             page.screenshot(path='/tmp/chapters.png')
             page.get_by_label('Back',exact=True).last.click()
             page.get_by_text('Show in chat').last.click()

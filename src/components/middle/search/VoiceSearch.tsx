@@ -78,6 +78,7 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
   const dialog = useRef<HTMLDialogElement>();
   const input = useRef<HTMLInputElement>();
   const player = useRef<HTMLAudioElement>();
+  const playhead = useRef<HTMLSpanElement>();
   const signature = messages.map(keyOf).join(',');
   const index = new Map(messages.map((m) => [keyOf(m), m]));
   const available = notes.filter((n) => index.has(n.key));
@@ -85,6 +86,22 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
   const pending = Math.max(0, messages.length - available.length - issues);
 
   const ready = consent === signature;
+
+  // Only the active playhead needs display-rate updates. Keep the results list
+  // on the much slower native timeupdate cadence.
+  useEffect(() => {
+    const audio = player.current;
+    const marker = playhead.current;
+    if (!playing || !audio || !marker) return undefined;
+    let frame: number;
+    const tick = () => {
+      if (audio !== player.current || !marker.isConnected) return;
+      marker.style.left = Math.min(100, audio.currentTime / Number(marker.dataset.duration) * 100) + '%';
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, [active, playing]);
 
   function stop() {
     const audio = player.current;
@@ -210,11 +227,21 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
 
   function jump(row: Row) {
     const { message, note, first } = row;
-    dismiss();
-    getActions().focusMessage({
-      chatId: message.chatId, threadId, messageId: message.id,
-      timestamp: Math.max(0.01, note.words[first].start - 0.18),
-    });
+    const sheet = dialog.current;
+    if (!sheet || sheet.classList.contains('vs-closing')) return;
+    leavePreview();
+    function reveal() {
+      if (!sheet?.isConnected) return;
+      dismiss();
+      getActions().focusMessage({
+        chatId: message.chatId, threadId, messageId: message.id,
+        timestamp: Math.max(0.01, note.words[first].start - 0.18),
+      });
+    }
+    sheet.classList.add('vs-closing');
+    const exit = sheet.getAnimations?.().find((a) => 'animationName' in a && a.animationName === 'vs-out');
+    if (exit) void exit.finished.then(reveal, reveal);
+    else reveal();
   }
 
   function bookmark(row: Row) {
@@ -246,6 +273,12 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
     });
   }
 
+  const chapterMatches = new Set<number>();
+  if (selected && query.trim()) {
+    for (const match of findMatches(selected.words, query)) {
+      for (let i = match.first; i <= match.last; i++) chapterMatches.add(i);
+    }
+  }
   const limit = 30;
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [query, detail, saved, open]);
@@ -287,7 +320,8 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
               {from > 0 && note.words[from - 1].text.match(/[^.!?]$/u) && '… '}
               {note.words.slice(from, to + 1).map((w, j) => (
                 <span key={j}>{j && !w.join ? ' ' : ''}
-                  {showMatch && j + from >= first && j + from <= last ? <mark>{w.text}</mark> : w.text}
+                  {(selected ? chapterMatches.has(j + from) : showMatch && j + from >= first && j + from <= last)
+                    ? <mark>{w.text}</mark> : w.text}
                 </span>
               ))}
               {to < note.words.length - 1 && !/[.!?]$/u.test(note.words[to].text) && '…'}
@@ -298,6 +332,8 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
                 {bars.map((v, j) => <i key={j} className={j / bars.length <= pos / duration ? 'filled' : ''}
                   style={'height:' + Math.round(3 + 16 * v / 31) + 'px'} />)}
                 <i className="vs-marker" style={'left:' + Math.min(99, 100 * hit.start / duration) + '%'} />
+                {isActive && <span className="vs-playhead" ref={playhead} data-duration={duration}
+                  style={'left:' + Math.min(100, 100 * pos / duration) + '%'} />}
               </span>
               <span>{clock(duration)}</span>
             </span>
@@ -362,7 +398,11 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
                     <Icon name="search" />
                     <input ref={input} value={query} placeholder="Search spoken words" autoComplete="off"
                       aria-label="Search spoken words" maxLength={96}
-                      onInput={(e) => { leavePreview(); setQuery(e.currentTarget.value); }} />
+                      onInput={(e) => {
+                        leavePreview();
+                        dialog.current?.querySelector('.vs-results')?.scrollTo(0, 0);
+                        setQuery(e.currentTarget.value);
+                      }} />
                     {query && <button type="button" aria-label="Clear" onClick={() => { leavePreview(); setQuery(''); input.current?.focus(); }}>
                       <Icon name="close-circle" />
                     </button>}
@@ -375,7 +415,7 @@ function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId
                   <span><Icon name="lock" />{pending ? 'Indexing on device' : 'On this device'}</span>
                 </div>
                 {pending > 0 && <div className="vs-progress" />}
-                <div className="vs-results" key={detail + saved + query}>
+                <div className="vs-results" key={detail + saved + Boolean(query.trim())}>
                   {shown.map(renderRow)}
                   {shown.length < rows.length && (
                     <button type="button" className="vs-error" onClick={() => setPage(page + 1)}>Show more</button>

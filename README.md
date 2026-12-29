@@ -2,22 +2,24 @@
 
 Was the shoot on Friday morning or in the afternoon? Type **Friday** once to find the spoken word across voice messages in a chat. Tap a result to hear it, or jump straight to that moment in the original message.
 
-[Watch the 22-second recording](media/demo.mp4) · [Web A patch](changes.patch) · [UI](src/components/middle/search/VoiceSearch.tsx) · [Search and chapter logic](src/components/middle/search/voiceIndex.ts) · [Android experiment](android/README.md)
+[Watch the 15-second demo · 1080p square at 60 fps](https://raw.githubusercontent.com/kirushaCrypto/telegram-filmstrip/voice-search/media/demo.mp4) · [Web A patch](changes.patch) · [UI](src/components/middle/search/VoiceSearch.tsx) · [Search and chapter logic](src/components/middle/search/voiceIndex.ts) · [Android experiment](android/README.md)
 
-<a href="media/demo.mp4"><img src="media/preview.png" width="310" alt="Friday highlighted in two voice messages at 0:04 and 0:09"></a>
+<a href="https://raw.githubusercontent.com/kirushaCrypto/telegram-filmstrip/voice-search/media/demo.mp4"><img src="media/preview.png" width="310" alt="Friday highlighted in two voice messages at 0:04 and 0:09"></a>
 
 ## What happens on screen
 
-The screen recording shows the modified Web A client with a fictional Studio Crew group. After the first indexing pass, Nora’s and Mia’s voice messages match at approximately 0:04 and 0:09. The chapter view lets you save the request for a price list and turn that clip into a local checklist item. **Show in chat** focuses the original message and starts the Telegram player just before the word.
+In the Studio Crew test chat, Nora says “Friday” at 0:04 and Mia at 0:09. One query finds both. The demo plays Nora’s match, opens Mia’s **Chapters** with the word still highlighted, then uses **Show in chat** to play the whole sentence in its original voice message.
 
-The recording begins with both voice messages already indexed. The review fixture provides synthetic audio and local model files. Web A decodes the Opus recordings and runs its own TinyASR WebAssembly worker from scratch. No transcript, search hits or word offsets are supplied to the client. The recording uses touch indicators and synchronized sound from the two original clips. It contains no live account data.
+The demo begins after the first indexing pass. Web A decodes two synthetic Opus recordings and runs its TinyASR WebAssembly worker locally. The fixture supplies model files and a fictional chat. The client computes the transcript, search results and word offsets. No live account data appears in the demo.
+
+The recorder samples the working client’s UI animations and audio positions on a 60 Hz timeline. A separate compositor frames the screen, zooms in and marks taps. The soundtrack uses the two original clips at their measured offsets. The separate real-time browser test runs without the recording clock. The video illustrates interaction design and does not measure device performance.
 
 ## How to try it
 
 1. Open a chat with played voice notes. Select the waveform with the magnifier next to the chat menu.
 2. Choose **Index** to allow downloads of any required audio and language models. Wait for the local pass to finish. In the review build type **Friday** or **Friday morning**.
-3. Preview either match. Open Mia’s **Chapters**, scroll to the price list request and select **Save moment**.
-4. Go back, open the bookmark icon and choose **Make task**, then **Mark done**. Return to the results and select **Show in chat**.
+3. Preview Nora’s match. Open Mia’s **Chapters** and tap **Show in chat** on the sentence about the photo shoot. You can also jump directly from a match to the spoken word.
+4. To try the optional checklist, reopen Mia’s **Chapters** and choose **Save moment** on the price list request. Go back, open the bookmark icon and choose **Make task**, then **Mark done**.
 
 ## Build the patch
 
@@ -57,7 +59,16 @@ python ../verification/test_ui.py
 python ../verification/review.py
 ```
 
-Run one review process at a time. The interactive preview needs a display. For an existing compatible Chromium, set CHROMIUM_PATH to its executable. The headless run used @sparticuz/chromium 158.0.1. With FFmpeg on PATH, running `python ../verification/record.py` replaces the walkthrough and preview. The soundtrack cues are specific to these two recordings.
+Run one review process at a time. The interactive preview needs a display. For an existing compatible Chromium, set CHROMIUM_PATH to its executable. The headless run used @sparticuz/chromium 158.0.1.
+
+To re-render the walkthrough and preview, close the interactive preview first. Install FFmpeg with libx264 and AAC on PATH. The following commands install the video compositor dependency separately from the Telegram checkout. Run them in the same shell and checkout as above.
+
+```bash
+npm install --no-fund --no-audit --prefix ../render-tools @napi-rs/canvas@0.1.80
+NODE_PATH="$(cd ../render-tools/node_modules && pwd)" python ../verification/record.py
+```
+
+The [capture script](verification/record.py) and [compositor](verification/compose.cjs) use a 430 × 830 CSS pixel viewport and the two included voice notes. The output is [media/demo.mp4](media/demo.mp4), a 15-second H.264 video with 900 frames and mono AAC audio.
 
 The review build stages a test entry point, seeds model files in browser storage, mounts the real MiddleColumn, and uses Web A’s media loader and playback actions. A build-only plugin enables the client’s normal animated icon worker under APP_ENV=test. No authentication or Telegram backend connection is needed. Never deploy the review build. [ASR utilities](asr/README.md) include a separate command-line recognizer for audio checks.
 

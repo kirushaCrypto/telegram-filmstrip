@@ -22,8 +22,13 @@
   box-shadow: 0 -12px 60px #0002;
   text-align: start;
 
-  &[open] { display: flex; flex-direction: column; animation: vs-in 220ms ease-out; }
-  &::backdrop { background: rgb(0 0 0 / 40%); }
+  &[open] { display: flex; flex-direction: column; animation: vs-in .39s cubic-bezier(.22,.85,.23,1) both; }
+  &::backdrop { background: rgb(0 0 0 / 40%); animation: vs-dim .3s ease both; }
+  &.vs-closing {
+    pointer-events: none;
+    animation: vs-out .31s cubic-bezier(.57,.02,.72,.48) both;
+    &::backdrop { animation: vs-undim .3s ease both; }
+  }
   @media (min-width: 600px) {
     inset: 0;
     margin: auto;
@@ -90,6 +95,7 @@
     i { font-size: 1rem; }
   }
   .vs-results {
+    animation: vs-list .32s cubic-bezier(.21,.76,.27,1) both;
     flex: 1;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -154,6 +160,14 @@
     i { flex: 1; background: currentColor; border-radius: 2px; }
     .filled { color: var(--vs-link); }
     .vs-marker { position: absolute; width: 3px; height: 22px; background: #f4be49; }
+    .vs-playhead {
+      position: absolute;
+      height: 22px;
+      width: 2px;
+      border-radius: 2px;
+      background: var(--vs-ink);
+      box-shadow: 0 0 5px var(--vs-tint);
+    }
   }
   .vs-actions {
     margin: .68rem -.12rem 0;
@@ -170,10 +184,14 @@
   .vs-progress { height: 2px; background: var(--vs-tint); width: 30%; animation: vs-scan 1.2s ease infinite; }
   .vs-error { width: 100%; color: var(--vs-link); min-height: 3rem; }
   @media (prefers-reduced-motion: reduce) {
-    &[open], .vs-progress { animation: none; }
+    &[open], &[open]::backdrop, .vs-progress, .vs-results { animation: none; }
   }
 }
-@keyframes vs-in { from { opacity: .6; transform: translateY(28%); } }
+@keyframes vs-in { from { transform: translateY(102%); } to { transform: none; } }
+@keyframes vs-out { from { transform: none; } to { transform: translateY(102%); } }
+@keyframes vs-list { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes vs-dim { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vs-undim { from { opacity: 1; } to { opacity: 0; } }
 @keyframes vs-scan { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 
 .VoiceSearch .vs-intro {
