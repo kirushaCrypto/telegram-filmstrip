@@ -1,529 +1,757 @@
-diff --git a/src/assets/localization/fallback.strings b/src/assets/localization/fallback.strings
-index 2a39f2d..04eb494 100644
---- a/src/assets/localization/fallback.strings
-+++ b/src/assets/localization/fallback.strings
-@@ -3428,6 +3428,10 @@
- "AttachmentReplaceAudio_other" = "Replace {count} Audios";
- "AttachmentReplaceFile_one" = "Replace File";
- "AttachmentReplaceFile_other" = "Replace {count} Files";
-+"Filmstrip" = "Create Filmstrip";
-+"FilmstripUse" = "Use as Photo";
-+"FilmstripFrame" = "Frame {index}";
-+"FilmstripError" = "Couldn’t read this video. Try again or choose another file.";
- "AttachmentSendPhoto_one" = "Send Photo";
- "AttachmentSendPhoto_other" = "Send {count} Photos";
- "AttachmentSendVideo_one" = "Send Video";
-diff --git a/src/components/common/Composer.tsx b/src/components/common/Composer.tsx
-index 91a26dc..99f0291 100644
---- a/src/components/common/Composer.tsx
-+++ b/src/components/common/Composer.tsx
-@@ -3536,6 +3536,7 @@ const Composer = ({
-         shouldSchedule={canSchedule && isInScheduledList}
-         canSchedule={canSchedule}
-         canSendGifs={canSendGifs}
-+        canSendPhotos={canSendPhotos}
-         forceDarkTheme={isInStoryViewer}
-         onSendSilent={handleSendSilentAttachments}
-         onSend={handleSendAttachmentsFromModal}
-diff --git a/src/components/middle/composer/AttachmentModal.module.scss b/src/components/middle/composer/AttachmentModal.module.scss
-index 2505c77..32b1514 100644
---- a/src/components/middle/composer/AttachmentModal.module.scss
-+++ b/src/components/middle/composer/AttachmentModal.module.scss
-@@ -282,3 +282,8 @@
-     stroke-dashoffset: -19;
-   }
- }
-+
-+.stripPhoto > img {
-+  object-fit: contain;
-+  background: var(--color-background-secondary);
-+}
-diff --git a/src/components/middle/composer/AttachmentModal.tsx b/src/components/middle/composer/AttachmentModal.tsx
-index 6d1583c..a0c30d4 100644
---- a/src/components/middle/composer/AttachmentModal.tsx
-+++ b/src/components/middle/composer/AttachmentModal.tsx
-@@ -23,6 +23,7 @@ import {
- } from '../../../global/selectors';
- import { selectCurrentLimit } from '../../../global/selectors/limits';
- import { selectLanguageCode } from '../../../global/selectors/settings';
-+import { revokeAttachmentUrls } from '../../../util/attachments';
- import buildClassName from '../../../util/buildClassName';
- import captureEscKeyListener from '../../../util/captureEscKeyListener';
- import calcTextLineHeightAndCount from '../../../util/element/calcTextLineHeightAndCount';
-@@ -58,6 +59,7 @@ import MenuItem from '../../ui/MenuItem';
- import Modal from '../../ui/Modal';
- import AttachmentModalItem from './AttachmentModalItem';
- import CustomSendMenu from './CustomSendMenu.async';
-+import Filmstrip from './Filmstrip';
- import MessageInput from './MessageInput.async';
- import SymbolMenuButton from './SymbolMenuButton';
+diff --git a/src/components/middle/HeaderActions.tsx b/src/components/middle/HeaderActions.tsx
+index 4e4ec0a..2cddf57 100644
+--- a/src/components/middle/HeaderActions.tsx
++++ b/src/components/middle/HeaderActions.tsx
+@@ -50,6 +50,7 @@ import MenuItem from '../ui/MenuItem';
+ import MenuSeparator from '../ui/MenuSeparator';
+ import NestedMenuItem from '../ui/NestedMenuItem';
+ import HeaderMenuContainer from './HeaderMenuContainer.async';
++import VoiceSearch from './search/VoiceSearch';
  
-@@ -81,6 +83,7 @@ export type OwnProps = {
-   canScheduleUntilOnline?: boolean;
-   canSchedule?: boolean;
-   canSendGifs?: boolean;
-+  canSendPhotos?: boolean;
-   starsForAllMessages: number;
-   shouldSendGrouped: boolean;
-   onSendGroupedChange: (shouldSendGrouped: boolean) => void;
-@@ -149,6 +152,7 @@ const AttachmentModal = ({
-   canScheduleUntilOnline,
-   canSchedule,
-   canSendGifs,
-+  canSendPhotos,
-   starsForAllMessages,
-   shouldSendGrouped,
-   shouldOpenMessageMediaEditor,
-@@ -190,6 +194,15 @@ const AttachmentModal = ({
-   const notEditingFile = isEditingMessageFile !== 'file';
-   const hasGifFromPicker = renderingAttachments?.some((a) => a.gif);
- 
-+  const [stripPhotoId, setStripPhotoId] = useState<string>();
-+  const [filmstripId, setFilmstripId] = useState<string>();
-+  const closeFilmstrip = useLastCallback(() => setFilmstripId(undefined));
-+  const source = attachments.length === 1 ? attachments[0] : undefined;
-+  const filmstripSource = isForMessage && !isEditing && canSendPhotos && source?.blobUrl.startsWith('blob:')
-+    && SUPPORTED_VIDEO_CONTENT_TYPES.has(source.mimeType) && !source.gif && !source.shouldSendAsGif
-+    && !source.isRoundVideo && !source.editState && !source.videoProcessing && !source.isPreparing
-+    && !source.sourceBlobUrl ? source : undefined;
-+  const isMakingStrip = Boolean(filmstripSource && filmstripId === filmstripSource.uniqueId);
-   const [isSymbolMenuOpen, openSymbolMenu, closeSymbolMenu] = useFlag();
-   const [editingAttachmentIndex, setEditingAttachmentIndex] = useState<number | undefined>(undefined);
-   const [hasEditorGhost, setHasEditorGhost] = useState<boolean | undefined>();
-@@ -354,7 +367,9 @@ const AttachmentModal = ({
-     getIsCaptionMentionEnabled, getIsCaptionTooltipEnabled, getRichEditorTooltipContext, getTooltipBoundary,
-   ]);
- 
--  useEffect(() => (isOpen ? captureEscKeyListener(onClear) : undefined), [isOpen, onClear]);
-+  useEffect(() => (
-+    isOpen && !isMakingStrip ? captureEscKeyListener(onClear) : undefined
-+  ), [isMakingStrip, isOpen, onClear]);
- 
-   useEffect(() => {
-     if (isOpen) {
-@@ -431,7 +446,7 @@ const AttachmentModal = ({
-   const sendAttachments = useLastCallback((
-     isSilent?: boolean, scheduledAt?: number | true, scheduleRepeatPeriod?: number,
-   ) => {
--    if (!isOpen || hasPreparingAttachments) return;
-+    if (!isOpen || hasPreparingAttachments || isMakingStrip) return;
- 
-     const shouldSendScheduled = (shouldSchedule || scheduledAt) && isForMessage && !editingMessage;
-     if (shouldSendScheduled) {
-@@ -619,6 +634,28 @@ const AttachmentModal = ({
-     )));
-   });
- 
-+  const applyFilmstrip = useLastCallback(async (blob: Blob, signal: AbortSignal) => {
-+    if (!filmstripSource || !isMakingStrip) return;
-+    const photo = await buildAttachment('Filmstrip.jpg', blob, {
-+      shouldSendAsSpoiler: filmstripSource.shouldSendAsSpoiler,
-+      shouldSendInHighQuality,
-+    });
-+    if (signal.aborted || !photo.quick) {
-+      revokeAttachmentUrls(photo);
-+      if (!signal.aborted) throw new Error('Invalid strip');
-+      return;
-+    }
-+    onAttachmentsUpdate((current) => {
-+      if (current.length !== 1 || current[0].uniqueId !== filmstripSource.uniqueId) {
-+        revokeAttachmentUrls(photo);
-+        return current;
-+      }
-+      setStripPhotoId(photo.uniqueId);
-+      return [photo];
-+    });
-+    closeFilmstrip();
-+  });
-+
-   const handleResize = useLastCallback(() => {
-     const svg = svgRef.current;
-     if (!svg) {
-@@ -779,6 +816,11 @@ const AttachmentModal = ({
-               {Boolean(!editingMessage) && !hasGifFromPicker && (
-                 <MenuItem icon="add" onClick={handleDocumentSelect}>{lang('Add')}</MenuItem>
-               )}
-+              {filmstripSource && isSendingCompressed && (
-+                <MenuItem icon="media" onClick={() => setFilmstripId(filmstripSource.uniqueId)}>
-+                  {lang('Filmstrip')}
-+                </MenuItem>
-+              )}
-               {hasMedia && (
-                 <>
-                   {
-@@ -901,6 +943,7 @@ const AttachmentModal = ({
-         >
-           {renderingAttachments.map((attachment, i) => (
-             <AttachmentModalItem
-+              className={!isMultiple && attachment.uniqueId === stripPhotoId ? styles.stripPhoto : undefined}
-               attachment={attachment}
-               shouldDisplayCompressed={isSendingCompressed}
-               shouldDisplayGrouped={shouldSendGrouped}
-@@ -1002,6 +1045,9 @@ const AttachmentModal = ({
-           </div>
-         </div>
-       </div>
-+      {isMakingStrip && filmstripSource && (
-+        <Filmstrip blobUrl={filmstripSource.blobUrl} onClose={closeFilmstrip} onApply={applyFilmstrip} />
-+      )}
-       <MediaEditor
-         isOpen={Boolean(editingAttachment)}
-         source={editorSource}
-diff --git a/src/components/middle/composer/Filmstrip.module.scss b/src/components/middle/composer/Filmstrip.module.scss
+ interface OwnProps {
+   chatId: string;
+@@ -337,6 +338,7 @@ const HeaderActions = ({
+           </MenuItem>
+         </DropdownMenu>
+       )}
++      {canSearch && !isForForum && <VoiceSearch key={`${chatId}:${threadId}`} chatId={chatId} threadId={threadId} />}
+       {!isMobile && (
+         <>
+           {canSearch && (
+diff --git a/src/components/middle/search/VoiceSearch.scss b/src/components/middle/search/VoiceSearch.scss
 new file mode 100644
-index 0000000..3a19580
+index 0000000..8d02d4b
 --- /dev/null
-+++ b/src/components/middle/composer/Filmstrip.module.scss
-@@ -0,0 +1,65 @@
-+.stage {
++++ b/src/components/middle/search/VoiceSearch.scss
+@@ -0,0 +1,192 @@
++.VoiceSearch {
++  --vs-ink: var(--color-text, #fff);
++  --vs-sub: var(--color-text-secondary, #a4acb6);
++  --vs-tint: var(--color-primary, #8774e1);
++  --vs-faint: color-mix(in srgb, var(--vs-ink) 6%, transparent);
++  --vs-link: color-mix(in srgb, var(--vs-tint) 75%, var(--vs-ink));
++  --vs-plate: var(--color-background, #212121);
++
++  position: fixed;
++  inset: auto 0 0;
 +  overflow: hidden;
-+  display: grid;
-+  place-items: center;
++  width: min(100vw, 29rem);
++  max-width: 100vw;
++  height: min(76dvh, 39.5rem);
++  max-height: 100dvh;
++  margin: auto auto 0;
++  padding: 0 0 env(safe-area-inset-bottom);
++  border: 0;
++  border-radius: 1.65rem 1.65rem 0 0;
++  color: var(--vs-ink);
++  background: var(--vs-plate);
++  box-shadow: 0 -12px 60px #0002;
++  text-align: start;
 +
-+  height: min(40vh, 22rem);
-+  border-radius: 1rem;
-+
-+  color: var(--color-text-secondary);
-+
-+  background: var(--color-background-secondary);
-+
-+  @media (prefers-reduced-motion: no-preference) {
-+    transition: opacity 0.15s ease;
-+    &[aria-busy='true'] { opacity: 0.74; }
++  &[open] { display: flex; flex-direction: column; animation: vs-in 220ms ease-out; }
++  &::backdrop { background: rgb(0 0 0 / 40%); }
++  @media (min-width: 600px) {
++    inset: 0;
++    margin: auto;
++    border-radius: 1.65rem;
++  }
++  button, input {
++    border: 0;
++    background: transparent;
++    font: inherit;
++    color: inherit;
++    padding: 0;
++    margin: 0;
++  }
++  button {
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
++    cursor: pointer;
++    transition: opacity .16s, transform .16s;
++    &:active { opacity: .7; transform: scale(.965); }
++    &:focus-visible { outline: 2px solid var(--vs-tint); }
++  }
++  .vs-head, .vs-query, .vs-meta, .vs-wave, .vs-player, .vs-actions, .vs-status {
++    display: flex;
++    align-items: center;
++    flex-shrink: 0;
++  }
++  .vs-head {
++    justify-content: space-between;
++    position: relative;
++    padding: .6rem .8rem .35rem;
++    height: 3.85rem;
++    strong { position: absolute; left: 50%; transform: translateX(-50%); font-size: 1.2rem; font-weight: 500; }
++    button { font-size: 1.45rem; width: 2.6rem; height: 2.6rem; }
++    .accent { color: var(--vs-link); }
++  }
++  .vs-query {
++    padding: 0 .45rem 0 .8rem;
++    margin: .15rem 1rem 0;
++    background: var(--vs-faint);
++    border-radius: 1.5rem;
++    gap: .55rem;
++    color: var(--vs-sub);
++    height: 2.75rem;
++    font-size: 1.35rem;
++    input {
++      outline: none;
++      width: 100%;
++      height: 100%;
++      font-size: 1.05rem;
++      color: var(--vs-ink);
++      caret-color: var(--vs-link);
++      &::placeholder { color: var(--vs-sub); }
++    }
++    button { width: 2rem; height: 2rem; }
++  }
++  .vs-status {
++    justify-content: space-between;
++    margin: .95rem 1.3rem .6rem;
++    color: var(--vs-sub);
++    font-size: .84rem;
++    strong { font-weight: 500; color: var(--vs-link); font-size: .95rem; }
++    span { display: flex; gap: .23rem; align-items: center; }
++    i { font-size: 1rem; }
++  }
++  .vs-results {
++    flex: 1;
++    overflow-y: auto;
++    overscroll-behavior: contain;
++    padding: .15rem .85rem;
++    scrollbar-width: thin;
++    scrollbar-color: var(--vs-faint) transparent;
++  }
++  .vs-row {
++    background: var(--vs-faint);
++    padding: .7rem .95rem .25rem;
++    margin-bottom: .65rem;
++    border-radius: 1.24rem;
++    transition: background .2s, box-shadow .2s;
++    &.vs-current {
++      box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--vs-tint) 48%, transparent);
++      background: color-mix(in srgb, var(--vs-tint) 12%, transparent);
++    }
++  }
++  .vs-meta {
++    gap: .48rem;
++    color: var(--vs-sub);
++    font-size: .81rem;
++    margin-bottom: .42rem;
++    strong { color: var(--vs-ink); font-size: .96rem; font-weight: 500; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++    button { margin-left: auto; margin-right: -.4rem; width: 2.1rem; height: 2rem; font-size: 1.26rem; color: var(--vs-link); }
++  }
++  .vs-player { gap: .78rem; }
++  .vs-play {
++    width: 2.75rem; height: 2.75rem; border-radius: 50%; flex: none;
++    color: #fff; background: var(--vs-tint); font-size: 1.52rem;
++  }
++  .vs-body { flex: 1; min-width: 0; display: block; text-align: start; }
++  .vs-text {
++    display: block;
++    font-size: 1.02rem;
++    line-height: 1.36;
++    overflow-wrap: anywhere;
++    mark {
++      color: #291d00;
++      padding: .02rem .12rem;
++      margin: 0 -.03rem;
++      border-radius: .24rem;
++      background: #ffda7a;
++    }
++  }
++  .vs-wave {
++    margin-top: .5rem;
++    font-size: .8rem;
++    font-variant-numeric: tabular-nums;
++    gap: .5rem;
++    color: var(--vs-sub);
++    b { font-weight: 500; color: var(--vs-link); }
++  }
++  .vs-bars {
++    height: 1.5rem;
++    position: relative;
++    flex: 1;
++    display: flex;
++    align-items: center;
++    gap: 1.5px;
++    color: color-mix(in srgb, var(--vs-sub) 60%, transparent);
++    i { flex: 1; background: currentColor; border-radius: 2px; }
++    .filled { color: var(--vs-link); }
++    .vs-marker { position: absolute; width: 3px; height: 22px; background: #f4be49; }
++  }
++  .vs-actions {
++    margin: .68rem -.12rem 0;
++    border-top: 1px solid var(--vs-faint);
++    justify-content: space-between;
++    font-size: .91rem;
++    font-weight: 500;
++    button { height: 2.3rem; gap: .35rem; color: var(--vs-link); }
++    i { font-size: 1.13rem; }
++  }
++  .vs-foot { flex-shrink: 0; text-align: center; color: var(--vs-sub); padding: .65rem .6rem .95rem; font-size: .78rem; }
++  .vs-empty { margin: 4rem auto 1rem; color: var(--vs-sub); text-align: center; }
++  .vs-empty i { display: block; font-size: 3rem; margin-bottom: .7rem; color: var(--vs-link); }
++  .vs-progress { height: 2px; background: var(--vs-tint); width: 30%; animation: vs-scan 1.2s ease infinite; }
++  .vs-error { width: 100%; color: var(--vs-link); min-height: 3rem; }
++  @media (prefers-reduced-motion: reduce) {
++    &[open], .vs-progress { animation: none; }
 +  }
 +}
++@keyframes vs-in { from { opacity: .6; transform: translateY(28%); } }
++@keyframes vs-scan { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 +
-+.image {
-+  display: block;
-+  width: 100%;
-+  height: min(40vh, 22rem);
-+  object-fit: contain;
-+}
-+
-+.row {
-+  display: grid;
-+  grid-template-columns: 1.5rem minmax(0, 1fr) 3.5rem;
-+  gap: 0.75rem;
++.VoiceSearch .vs-intro {
++  display: flex;
++  flex-direction: column;
 +  align-items: center;
-+
-+  min-height: 2.75rem;
-+
-+  font-size: 0.875rem;
-+  font-variant-numeric: tabular-nums;
 +  text-align: center;
++  overflow-y: auto;
++  margin: auto;
++  padding: 1.25rem 1.6rem;
++
++  > i { font-size: 4.5rem; color: var(--vs-link); margin-bottom: 1rem; }
++  strong { font-size: 1.2rem; }
++  p { color: var(--vs-sub); line-height: 1.4; margin: .8rem 0 0; }
++  button { background: var(--vs-tint); color: white; font-weight: 500; width: 100%; margin-top: 1.4rem; border-radius: 2rem; padding: .8rem; }
 +}
-+
-+.number {
-+  border-radius: 50%;
-+
-+  font-weight: var(--font-weight-medium);
-+  line-height: 1.5rem;
-+  color: var(--color-primary);
-+
-+  background: var(--color-background-secondary);
-+}
-+
-+.slider {
-+  cursor: pointer;
-+  width: 100%;
-+  height: 2rem;
-+  accent-color: var(--color-primary);
-+  &:focus-visible { outline: 2px solid var(--color-primary); }
-+}
-+
-+.slider::-webkit-slider-runnable-track {
-+  height: 0.3125rem;
-+  border-radius: 1rem;
-+  background: var(--color-interactive-inactive);
-+}
-+
-+.slider::-webkit-slider-thumb {
-+  margin-top: -0.3125rem;
-+}
-diff --git a/src/components/middle/composer/Filmstrip.tsx b/src/components/middle/composer/Filmstrip.tsx
+diff --git a/src/components/middle/search/VoiceSearch.tsx b/src/components/middle/search/VoiceSearch.tsx
 new file mode 100644
-index 0000000..122718f
+index 0000000..2437606
 --- /dev/null
-+++ b/src/components/middle/composer/Filmstrip.tsx
-@@ -0,0 +1,121 @@
-+import { memo, useEffect, useRef, useState } from '../../../lib/teact/teact';
++++ b/src/components/middle/search/VoiceSearch.tsx
+@@ -0,0 +1,404 @@
++import { memo, useEffect, useMemo, useRef, useState } from '../../../lib/teact/teact';
++import { getActions, getGlobal } from '../../../global';
 +
-+import { extractStrip, moveMarker } from './helpers/filmstrip';
++import type { ApiMessage } from '../../../api/types';
++import type { ThreadId } from '../../../types';
++import type { Match, TimedWord } from './voiceIndex';
++import { ApiMediaFormat } from '../../../api/types';
 +
++import { getMediaHash } from '../../../global/helpers';
++import { getPeerTitle } from '../../../global/helpers/peers';
++import {
++  selectChat, selectChatMessages, selectIsChatProtected, selectIsSpeechToTextAvailable, selectListedIds, selectSender,
++} from '../../../global/selectors';
++import { pause } from '../../../util/audioPlayback/playbackController';
++import { IS_LOCAL_SPEECH_SUPPORTED } from '../../../util/browser/windowEnvironment';
++import * as mediaLoader from '../../../util/mediaLoader';
++import { decodeSpeechAudio } from '../../../util/speech/speechAudio';
++import { transcribeAudio } from '../../../util/speech/speechRecognition';
++import { chapters, clock, eligible, findMatches, peaks, timedWords } from './voiceIndex';
++
++import useSelector from '../../../hooks/data/useSelector';
 +import useLang from '../../../hooks/useLang';
-+import useLastCallback from '../../../hooks/useLastCallback';
 +
++import Avatar from '../../common/Avatar';
++import Icon from '../../common/icons/Icon';
 +import Button from '../../ui/Button';
-+import Modal from '../../ui/Modal';
++import Portal from '../../ui/Portal';
 +
-+import styles from './Filmstrip.module.scss';
++import './VoiceSearch.scss';
 +
-+type OwnProps = {
-+  blobUrl: string;
-+  onApply: (blob: Blob, signal: AbortSignal) => Promise<void>;
-+  onClose: NoneToVoidFunction;
-+};
++type Props = { chatId: string; threadId: ThreadId };
++type Note = { key: string; words: TimedWord[]; url: string };
++type Row = Match & { note: Note; message: ApiMessage };
++type Clip = { row: Row; task: boolean; done: boolean };
 +
-+const Filmstrip = ({ blobUrl, onApply, onClose }: OwnProps) => {
++function keyOf(m: ApiMessage) {
++  return m.id + '/' + m.content.voice!.id;
++}
++
++function rowKey(row: Row) {
++  return row.note.key + '/' + row.first;
++}
++
++function VoiceSearch({ chatId, threadId }: Props) {
++  const account = useSelector((g) => g.currentUserId);
++  const allowed = useSelector((g) => selectIsSpeechToTextAvailable(g) && Boolean(selectChat(g, chatId))
++    && !selectIsChatProtected(g, chatId) && !g.passcode.isScreenLocked && !g.auth.isLoggingOut);
++  const ids = useSelector((g) => selectListedIds(g, chatId, threadId));
++  const byId = useSelector((g) => selectChatMessages(g, chatId));
++  const messages = useMemo(() => {
++    const found: ApiMessage[] = [];
++    if (!ids || !byId || !allowed) return found;
++    for (let i = ids.length - 1; i >= 0 && found.length < 20; i--) {
++      const m = byId[ids[i]];
++      if (eligible(m, chatId)) found.push(m);
++    }
++    return found;
++  }, [ids, byId, allowed, chatId]);
++  if (!messages.length || !IS_LOCAL_SPEECH_SUPPORTED) return undefined;
++  return <VoiceLibrary key={account + ':' + chatId + ':' + threadId} messages={messages} threadId={threadId} />;
++}
++
++function VoiceLibrary({ messages, threadId }: { messages: ApiMessage[]; threadId: ThreadId }) {
 +  const lang = useLang();
-+  const [markers, setMarkers] = useState([100, 500, 900]);
-+  const [preview, setPreview] = useState<{ url: string; duration: number; blob: Blob; markers: number[] }>();
-+  const [attempt, setAttempt] = useState(0);
-+  const [isFailed, setIsFailed] = useState(false);
-+  const [isApplying, setIsApplying] = useState(false);
-+  const applyRef = useRef<AbortController>();
++  const [open, setOpen] = useState(false);
++  const [consent, setConsent] = useState('');
++  const [query, setQuery] = useState('');
++  const [saved, setSaved] = useState(false);
++  const [clips, setClips] = useState<Clip[]>([]);
++  const [notes, setNotes] = useState<Note[]>([]);
++  const [issues, setIssues] = useState(0);
++  const [retry, setRetry] = useState(0);
++  const [detail, setDetail] = useState('');
++  const [active, setActive] = useState('');
++  const [position, setPosition] = useState(0);
++  const [playing, setPlaying] = useState(false);
++  const [failedPlay, setFailedPlay] = useState(false);
++  const dialog = useRef<HTMLDialogElement>();
++  const input = useRef<HTMLInputElement>();
++  const player = useRef<HTMLAudioElement>();
++  const signature = messages.map(keyOf).join(',');
++  const index = new Map(messages.map((m) => [keyOf(m), m]));
++  const available = notes.filter((n) => index.has(n.key));
++  const selected = available.find((n) => n.key === detail);
++  const pending = Math.max(0, messages.length - available.length - issues);
 +
-+  useEffect(() => () => applyRef.current?.abort(), []);
++  const ready = consent === signature;
++
++  function stop() {
++    const audio = player.current;
++    if (audio) {
++      audio.pause();
++      audio.removeAttribute('src');
++      audio.load();
++      player.current = undefined;
++    }
++  }
++
 +  useEffect(() => {
++    // Drop deleted, protected and evicted messages, even while the sheet is closed.
++    setClips((old) => old.filter((c) => index.has(c.row.note.key)));
++    setNotes((old) => old.filter((n) => index.has(n.key)));
++    if (!open) return undefined;
 +    const controller = new AbortController();
 +    const { signal } = controller;
-+    const timer = window.setTimeout(async () => {
-+      try {
-+        const { blob, duration } = await extractStrip(blobUrl, markers, signal);
-+        if (signal.aborted) return;
-+        setPreview({ blob, duration, markers, url: URL.createObjectURL(blob) });
-+      } catch {
-+        if (!signal.aborted) setIsFailed(true);
-+      }
-+    }, 85);
-+    return () => {
-+      controller.abort();
-+      window.clearTimeout(timer);
-+    };
-+  }, [blobUrl, markers, attempt]);
-+
-+  useEffect(() => () => {
-+    if (preview) URL.revokeObjectURL(preview.url);
-+  }, [preview]);
-+
-+  const ready = preview && markers === preview.markers && !isFailed && !isApplying;
-+  const apply = useLastCallback(async () => {
-+    if (!ready || !preview || applyRef.current) return;
-+    const controller = new AbortController();
-+    applyRef.current = controller;
-+    setIsApplying(true);
-+    try {
-+      await onApply(preview.blob, controller.signal);
-+    } catch {
-+      if (controller.signal.aborted) return;
-+      applyRef.current = undefined;
-+      setIsApplying(false);
-+      setIsFailed(true);
++    setIssues(0);
++    setPlaying(false);
++    setActive('');
++    const sheet = dialog.current;
++    if (sheet && !sheet.open) sheet.showModal();
++    sheet?.addEventListener('cancel', dismiss);
++    function escape(event: KeyboardEvent) {
++      if (event.key !== 'Escape' || !sheet?.open || event.isComposing) return;
++      event.stopPropagation();
++      event.preventDefault();
++      dismiss();
 +    }
-+  });
++    window.addEventListener('keydown', escape, true);
++    if (ready && !selected && !saved) input.current?.focus();
++
++    async function scan() {
++      for (const m of messages) {
++        const key = keyOf(m);
++        if (notes.some((n) => n.key === key)) continue;
++        if (signal.aborted) return;
++        try {
++          const hash = getMediaHash(m.content.voice!, 'inline')!;
++          const url = await mediaLoader.fetch(hash, ApiMediaFormat.BlobUrl);
++          if (!url || !url.startsWith('blob:')) throw new Error('Missing local audio');
++          if (signal.aborted) return;
++          const blob = await (await fetch(url, { signal })).blob();
++          if (blob.size > 4 * 1024 * 1024) throw new Error('Audio too large');
++          const pcm = await decodeSpeechAudio(blob);
++          if (signal.aborted) return;
++          const result = await transcribeAudio(pcm, { canDownload: true, signal });
++          if ('error' in result) throw new Error(result.error);
++          const words = timedWords(result.words);
++          if (!words.length) throw new Error('No speech');
++          if (!signal.aborted) setNotes((old) => [...old, { key, url, words }]);
++        } catch {
++          if (!signal.aborted) setIssues((n) => n + 1);
++        }
++      }
++    }
++    if (ready) void scan();
++    return () => {
++      window.removeEventListener('keydown', escape, true);
++      sheet?.removeEventListener('cancel', dismiss);
++      controller.abort();
++      stop();
++    };
++  }, [open, signature, retry, ready]);
++
++  function play(row: Row, at = row.first) {
++    const { note } = row;
++    const id = rowKey(row);
++    let audio = player.current;
++    if (audio && active === id && playing) {
++      audio.pause();
++      setPlaying(false);
++      return;
++    }
++    pause();
++    setFailedPlay(false);
++    if (!audio || audio.src !== note.url || active !== id || audio.ended) {
++      stop();
++      audio = new Audio(note.url);
++      player.current = audio;
++      const start = Math.max(0, note.words[at].start - 0.18);
++      audio.currentTime = start;
++      setPosition(start);
++      setActive(id);
++      const current = audio;
++      audio.ontimeupdate = () => {
++        if (player.current !== current) return;
++        setPosition(current.currentTime);
++        if (current.currentTime >= note.words[row.to].end + 0.1) {
++          stop();
++          setPlaying(false);
++          setActive('');
++        }
++      };
++      audio.onended = () => {
++        if (player.current === current) setPlaying(false);
++      };
++    }
++    const current = audio;
++    setPlaying(true);
++    audio.play().catch(() => {
++      if (player.current === current) {
++        setPlaying(false);
++        setFailedPlay(true);
++      }
++    });
++  }
++
++  function leavePreview() {
++    stop();
++    setPlaying(false);
++    setActive('');
++    setFailedPlay(false);
++  }
++
++  function dismiss() {
++    stop();
++    setOpen(false);
++    setDetail('');
++    setSaved(false);
++  }
++
++  function jump(row: Row) {
++    const { message, note, first } = row;
++    dismiss();
++    getActions().focusMessage({
++      chatId: message.chatId, threadId, messageId: message.id,
++      timestamp: Math.max(0.01, note.words[first].start - 0.18),
++    });
++  }
++
++  function bookmark(row: Row) {
++    if (saved && rowKey(row) === active) leavePreview();
++    const id = rowKey(row);
++    setClips((old) => old.some((c) => rowKey(c.row) === id)
++      ? old.filter((c) => rowKey(c.row) !== id) : [{ row, task: false, done: false }, ...old]);
++  }
++
++  function setTask(id: string) {
++    setClips((old) => old.map((c) => rowKey(c.row) !== id ? c
++      : { ...c, task: true, done: c.task && !c.done }));
++  }
++
++  const rows: Row[] = [];
++  if (open && selected) {
++    chapters(selected.words).forEach(({ from, to }) => rows.push({
++      note: selected, message: index.get(selected.key)!, from, to, first: from, last: from,
++    }));
++  } else if (open && saved) {
++    clips.forEach((c) => {
++      if (index.has(c.row.note.key)) rows.push(c.row);
++    });
++  } else if (open) {
++    available.forEach((note) => {
++      const matches = query.trim() ? findMatches(note.words, query)
++        : [{ first: 0, last: 0, from: 0, to: Math.min(11, note.words.length - 1) }];
++      matches.forEach((match) => rows.push({ note, message: index.get(note.key)!, ...match }));
++    });
++  }
++
++  const limit = 30;
++  const [page, setPage] = useState(1);
++  useEffect(() => setPage(1), [query, detail, saved, open]);
++  const shown = rows.slice(0, page * limit);
++
++  function renderRow(row: Row) {
++    const { message: m, note, first, last, from, to } = row;
++    const peer = selectSender(getGlobal(), m);
++    const name = peer ? getPeerTitle(lang, peer) : 'Voice message';
++    const id = rowKey(row);
++    const hit = note.words[first];
++    const isActive = active === id && Boolean(player.current);
++    const isPlaying = isActive && playing;
++    const duration = Math.max(m.content.voice!.duration, note.words[note.words.length - 1].end);
++    const bars = peaks(m.content.voice!.waveform);
++    const clip = clips.find((c) => rowKey(c.row) === id);
++    const time = new Date(m.date * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
++    const pos = isActive ? position : hit.start;
++    const showMatch = !selected && (saved || query.trim());
++    return (
++      <div key={id} className={'vs-row' + (isActive ? ' vs-current' : '')} data-message={m.id}>
++        {!selected && (
++          <div className="vs-meta">
++            <Avatar peer={peer} size="mini" />
++            <strong>{name}</strong><span>{time}</span>
++            <button type="button" className="vs-bookmark" aria-label={clip ? 'Unsave' : 'Save moment'}
++              onClick={() => bookmark(row)}>
++              <Icon name={clip ? 'saved-messages-filled' : 'saved-messages'} />
++            </button>
++          </div>
++        )}
++        <div className="vs-player">
++          <button type="button" className="vs-play" onClick={() => play(row)}
++            aria-label={(isPlaying ? 'Pause ' : 'Play ') + name + ' at ' + clock(hit.start)}>
++            <Icon name={isPlaying ? 'pause' : 'play'} />
++          </button>
++          <button type="button" className="vs-body" onClick={() => play(row)}>
++            <span className="vs-text">
++              {from > 0 && note.words[from - 1].text.match(/[^.!?]$/u) && '… '}
++              {note.words.slice(from, to + 1).map((w, j) => (
++                <span key={j}>{j && !w.join ? ' ' : ''}
++                  {showMatch && j + from >= first && j + from <= last ? <mark>{w.text}</mark> : w.text}
++                </span>
++              ))}
++              {to < note.words.length - 1 && !/[.!?]$/u.test(note.words[to].text) && '…'}
++            </span>
++            <span className="vs-wave">
++              <b>{clock(pos)}</b>
++              <span className="vs-bars">
++                {bars.map((v, j) => <i key={j} className={j / bars.length <= pos / duration ? 'filled' : ''}
++                  style={'height:' + Math.round(3 + 16 * v / 31) + 'px'} />)}
++                <i className="vs-marker" style={'left:' + Math.min(99, 100 * hit.start / duration) + '%'} />
++              </span>
++              <span>{clock(duration)}</span>
++            </span>
++          </button>
++        </div>
++        <div className="vs-actions">
++          {selected ? (
++            <button type="button" onClick={() => bookmark(row)}>
++              <Icon name={clip ? 'saved-messages-filled' : 'saved-messages'} />{clip ? 'Saved' : 'Save moment'}
++            </button>
++          ) : saved ? (
++            <button type="button" onClick={() => setTask(id)}>
++              <Icon name={clip?.done ? 'check-filled' : 'task-list'} />
++              {clip?.task ? clip.done ? 'Completed' : 'Mark done' : 'Make task'}
++            </button>
++          ) : (
++            <button type="button" onClick={() => { leavePreview(); setDetail(note.key); }}>
++              <Icon name="transcribe" />Chapters
++            </button>
++          )}
++          <button type="button" onClick={() => jump(row)}>Show in chat<Icon name="arrow-right" /></button>
++        </div>
++      </div>
++    );
++  }
 +
 +  return (
-+    <Modal isOpen title={lang('Filmstrip')} onClose={onClose} hasCloseButton isSlim>
-+      {isFailed ? (
-+        <>
-+          <p role="alert">{lang('FilmstripError')}</p>
-+          <Button
-+            isText
-+            onClick={() => {
-+              setIsFailed(false);
-+              setPreview(undefined);
-+              setAttempt(attempt + 1);
-+            }}
-+          >
-+            {lang('Retry')}
-+          </Button>
-+        </>
-+      ) : (
-+        <>
-+          <div className={styles.stage} aria-busy={!ready}>
-+            {preview ? (
-+              <img className={styles.image} src={preview.url} alt={lang('Filmstrip')} />
-+            ) : lang('Loading')}
-+          </div>
-+          {markers.map((value, i) => {
-+            const seconds = (preview?.duration || 0) * value / 1000;
-+            const rest = (Math.floor((seconds % 60) * 10) / 10).toFixed(1).padStart(4, '0');
-+            const time = `${Math.floor(seconds / 60)}:${rest}`;
-+            return (
-+              <label key={i} className={styles.row}>
-+                <span className={styles.number}>{i + 1}</span>
-+                <input
-+                  className={styles.slider}
-+                  type="range"
-+                  dir="ltr"
-+                  aria-label={lang('FilmstripFrame', { index: i + 1 })}
-+                  aria-valuetext={time}
-+                  min={0}
-+                  max={999}
-+                  step={1}
-+                  value={value}
-+                  disabled={isApplying || !preview}
-+                  onInput={(e) => setMarkers(moveMarker(markers, i, Number(e.currentTarget.value)))}
-+                />
-+                <span>{time}</span>
-+              </label>
-+            );
-+          })}
-+          <Button disabled={!ready} noForcedUpperCase onClick={apply}>{lang('FilmstripUse')}</Button>
-+        </>
++    <>
++      <Button round color="translucent" size="smaller" onClick={() => setOpen(true)}
++        ariaLabel="Search voice messages" className="vs-trigger">
++        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor"
++          stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
++          <path d="M3 11v4m4-8v12m4-15v11m4-8v4m4-2v2" />
++          <circle cx="17.5" cy="17.5" r="4.3" /><path d="M21 21l3 3" />
++        </svg>
++      </Button>
++      {open && (
++        <Portal containerElement={document.body}>
++          <dialog className="VoiceSearch" ref={dialog} aria-label="Voice search">
++            <div className="vs-head">
++              <button type="button" aria-label={selected ? 'Back' : 'Close'} onClick={() => { leavePreview(); if (selected) setDetail(''); else dismiss(); }}>
++                <Icon name={selected ? 'arrow-left' : 'close'} />
++              </button>
++              <strong>{selected ? 'Voice chapters' : 'Voice search'}</strong>
++              {ready && !selected && <button type="button" aria-label={saved ? 'All voices' : 'Saved moments'}
++                className={saved || clips.length ? 'accent' : ''} onClick={() => { leavePreview(); setSaved(!saved); }}>
++                <Icon name={saved || clips.length ? 'saved-messages-filled' : 'saved-messages'} />
++              </button>}
++            </div>
++            {!ready ? (
++              <div className="vs-intro">
++                <Icon name="voice-chat" />
++                <strong>Find a word in a voice message</strong>
++                <p>Search up to 20 recent, played voice messages in this chat. Telegram may download the audio and language models.</p>
++                <p>Audio is processed on this device. The index and bookmarks clear when you leave this chat.</p>
++                <button type="button" onClick={() => setConsent(signature)}>Index {messages.length} voice {messages.length === 1 ? 'message' : 'messages'}</button>
++              </div>
++            ) : (
++              <>
++                {!saved && !selected && (
++                  <div className="vs-query">
++                    <Icon name="search" />
++                    <input ref={input} value={query} placeholder="Search spoken words" autoComplete="off"
++                      aria-label="Search spoken words" maxLength={96}
++                      onInput={(e) => { leavePreview(); setQuery(e.currentTarget.value); }} />
++                    {query && <button type="button" aria-label="Clear" onClick={() => { leavePreview(); setQuery(''); input.current?.focus(); }}>
++                      <Icon name="close-circle" />
++                    </button>}
++                  </div>
++                )}
++                <div className="vs-status" aria-live="polite">
++                  <strong>{selected ? rows.length + ' chapters' : saved ? 'Saved moments'
++                    : query.trim() ? rows.length + (rows.length === 1 ? ' match' : ' matches')
++                      : available.length + ' of ' + messages.length + ' voices'}</strong>
++                  <span><Icon name="lock" />{pending ? 'Indexing on device' : 'On this device'}</span>
++                </div>
++                {pending > 0 && <div className="vs-progress" />}
++                <div className="vs-results" key={detail + saved + query}>
++                  {shown.map(renderRow)}
++                  {shown.length < rows.length && (
++                    <button type="button" className="vs-error" onClick={() => setPage(page + 1)}>Show more</button>
++                  )}
++                  {!rows.length && !issues && (
++                    <div className="vs-empty"><Icon name={saved ? 'saved-messages' : 'voice-chat'} />
++                      {saved ? 'Bookmark a moment to find it here.' : pending ? 'Listening for words…' : 'No matching words'}
++                    </div>
++                  )}
++                  {issues > 0 && <button type="button" className="vs-error" onClick={() => setRetry(retry + 1)}>
++                    Could not index {issues}. Try again
++                  </button>}
++                  {failedPlay && <span role="alert">Playback unavailable. Open the message in chat.</span>}
++                </div>
++                <div className="vs-foot">{saved ? 'Moments stay here until you leave this chat.'
++                  : selected ? 'Tap a chapter to play it.' : 'TinyASR · Up to 20 recent, played voice messages'}</div>
++              </>
++            )}
++          </dialog>
++        </Portal>
 +      )}
-+    </Modal>
++    </>
 +  );
-+};
++}
 +
-+export default memo(Filmstrip);
-diff --git a/src/components/middle/composer/helpers/filmstrip.test.ts b/src/components/middle/composer/helpers/filmstrip.test.ts
++export default memo(VoiceSearch);
+diff --git a/src/components/middle/search/voiceIndex.test.ts b/src/components/middle/search/voiceIndex.test.ts
 new file mode 100644
-index 0000000..40e37c0
+index 0000000..6388e16
 --- /dev/null
-+++ b/src/components/middle/composer/helpers/filmstrip.test.ts
-@@ -0,0 +1,23 @@
-+import { describe, expect, test } from 'vitest';
++++ b/src/components/middle/search/voiceIndex.test.ts
+@@ -0,0 +1,40 @@
++import { describe, expect, it } from 'vitest';
++import type { ApiMessage } from '../../../api/types';
++import { chapters, clock, eligible, findMatches, peaks, timedWords } from './voiceIndex';
 +
-+import { extractStrip, getStripLayout, moveMarker } from './filmstrip';
++const words = ['Всё', 'готово.', 'Friday,', 'morning!', 'Friday', 'night.'].map(
++  (text, i) => ({ text, start: i, end: i + 0.6 }),
++);
++const msg = { chatId: '4', id: 5, content: { voice: { duration: 7, size: 6000 } } } as ApiMessage;
 +
-+describe('Filmstrip', () => {
-+  test('preserves full frames in both orientations', () => {
-+    expect(getStripLayout(960, 540)).toMatchObject({ width: 960, height: 1636, dx: 0, dy: 548 });
-+    expect(getStripLayout(540, 960)).toMatchObject({ height: 960, width: 1636, dx: 548, dy: 0 });
-+    expect(getStripLayout(3840, 2160).height).toBeLessThanOrEqual(1920);
-+    expect(() => getStripLayout(0, 0)).toThrow();
++describe('voice search', () => {
++  it('keeps duplicate hits with original offsets', () => {
++    expect(findMatches(words, 'fri').map((hit) => words[hit.first].start)).toEqual([2, 4]);
 +  });
-+  test('keeps markers ordered and inside the video', () => {
-+    expect(moveMarker([1, 30, 60], 1, 100)).toEqual([1, 59, 60]);
-+    expect(moveMarker([1, 30, 60], 0, -5)).toEqual([0, 30, 60]);
-+    expect(moveMarker([1, 30, 60], 2, 1000)).toEqual([1, 30, 999]);
++  it('matches phrases and folded Cyrillic', () => {
++    expect(findMatches(words, 'FRIDAY mor')).toEqual([{ from: 2, to: 3, first: 2, last: 3 }]);
++    expect(findMatches(words, 'все')[0].first).toBe(0);
++    expect(findMatches(words, 'day')).toEqual([]);
++    expect(findMatches(words, '...')).toEqual([]);
 +  });
-+  test('requires local media and rejects cancelled work', async () => {
-+    const c = new AbortController();
-+    await expect(extractStrip('https://example.invalid/a.mp4', [1, 2, 3], c.signal)).rejects.toThrow();
-+    c.abort();
-+    await expect(extractStrip('blob:test', [1, 2, 3], c.signal)).rejects.toThrow();
++  it('groups on silence and punctuation', () => {
++    expect(chapters(words)).toHaveLength(3);
++    expect(chapters([words[0], words[3]])).toHaveLength(2);
++    expect(chapters([])).toEqual([]);
++  });
++  it('does not seek to missing or unreliable offsets', () => {
++    expect(timedWords([{ text: 'a' }, { ...words[0], start: NaN }, { ...words[1], end: 0 }])).toEqual([]);
++    expect(clock(79.9)).toBe('1:19');
++  });
++  it('skips protected, one-time, unplayed and cross-chat messages', () => {
++    expect(eligible(msg, '4')).toBe(true);
++    expect(eligible(msg, '5')).toBe(false);
++    for (const change of [{ isProtected: true }, { ttlPeriod: 300 }, { isDeleting: true }, { isMediaUnread: true },
++      { content: { ...msg.content, ttlSeconds: 1 } }, { isForwardingAllowed: false }]) {
++      expect(eligible({ ...msg, ...change }, '4')).toBe(false);
++    }
++  });
++  it('decodes Telegram five-bit samples', () => {
++    expect(peaks([0xff, 0xff, 0xff, 0xff, 0xff])).toEqual([31, 31, 31, 31]);
 +  });
 +});
-diff --git a/src/components/middle/composer/helpers/filmstrip.ts b/src/components/middle/composer/helpers/filmstrip.ts
+diff --git a/src/components/middle/search/voiceIndex.ts b/src/components/middle/search/voiceIndex.ts
 new file mode 100644
-index 0000000..076acb0
+index 0000000..5c8c036
 --- /dev/null
-+++ b/src/components/middle/composer/helpers/filmstrip.ts
-@@ -0,0 +1,89 @@
-+const GAP = 8;
-+const MAX_EDGE = 1920;
++++ b/src/components/middle/search/voiceIndex.ts
+@@ -0,0 +1,77 @@
++import type { ApiMessage } from '../../../api/types';
++import type { SpeechWord } from '../../../util/speech/types';
 +
-+export function getStripLayout(width: number, height: number) {
-+  if (!width || !height || !Number.isFinite(width + height)) throw new Error('No frame');
-+  const vertical = width >= height;
-+  const scale = Math.min(1, (MAX_EDGE - 2 * GAP) / Math.max(width, height, 3 * Math.min(width, height)));
-+  const w = Math.max(1, Math.floor(width * scale));
-+  const h = Math.max(1, Math.floor(height * scale));
++export type TimedWord = SpeechWord & { start: number; end: number };
++export type Chapter = { from: number; to: number };
++export type Match = Chapter & { first: number; last: number };
 +
-+  return {
-+    frameWidth: w,
-+    frameHeight: h,
-+    width: vertical ? w : w * 3 + GAP * 2,
-+    height: vertical ? h * 3 + GAP * 2 : h,
-+    dx: vertical ? 0 : w + GAP,
-+    dy: vertical ? h + GAP : 0,
-+  };
++// Punctuation and case are immaterial. Keep original strings to render and seek.
++function fold(text: string) {
++  return text.normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 +}
 +
-+export function moveMarker(markers: number[], index: number, position: number) {
-+  const min = index ? markers[index - 1] + 1 : 0;
-+  const max = index < 2 ? markers[index + 1] - 1 : 999;
-+  return markers.map((value, i) => (index === i ? Math.max(min, Math.min(max, position)) : value));
++export function eligible(message: ApiMessage | undefined, chatId: string) {
++  const voice = message?.content.voice;
++  return Boolean(message && voice && message.chatId === chatId && message.id > 0
++    && Number.isInteger(message.id) && !message.isProtected && message.isForwardingAllowed !== false
++    && !message.isDeleting && !message.isEphemeral && !message.isScheduled && !message.sendingState
++    && !message.ttlPeriod && message.content.ttlSeconds === undefined && !message.isMediaUnread
++    && voice.duration > 0 && voice.duration <= 600 && voice.size > 0 && voice.size <= 4 * 1024 * 1024);
 +}
 +
-+function waitFor(video: HTMLVideoElement, event: string, signal: AbortSignal) {
-+  return new Promise<void>((resolve, reject) => {
-+    const timer = window.setTimeout(fail, 8000);
-+    function clear() {
-+      window.clearTimeout(timer);
-+      video.removeEventListener(event, ready);
-+      video.removeEventListener('error', fail);
-+      signal.removeEventListener('abort', fail);
++export function timedWords(words: SpeechWord[]) {
++  return words.filter((w): w is TimedWord => Boolean(w.text.trim()) && w.start !== undefined
++    && w.end !== undefined && Number.isFinite(w.start) && Number.isFinite(w.end)
++    && w.start >= 0 && w.end >= w.start);
++}
++
++export function chapters(words: TimedWord[]) {
++  const result: Chapter[] = [];
++  let from = 0;
++  words.forEach((word, i) => {
++    const next = words[i + 1];
++    if (!next || next.start - word.end > 0.85 || /[.!?…]["»”']?$/u.test(word.text) || i - from >= 20) {
++      result.push({ from, to: i });
++      from = i + 1;
 +    }
-+    function fail() {
-+      clear();
-+      reject(new Error('Cannot decode video'));
-+    }
-+    function ready() {
-+      clear();
-+      resolve();
-+    }
-+    video.addEventListener(event, ready);
-+    video.addEventListener('error', fail);
-+    signal.addEventListener('abort', fail);
 +  });
++  return result;
 +}
 +
-+export async function extractStrip(
-+  blobUrl: string, markers: number[], signal: AbortSignal,
-+) {
-+  if (!blobUrl.startsWith('blob:') || signal.aborted) throw new Error('Local source required');
-+  const video = document.createElement('video');
-+  video.muted = true;
-+  video.playsInline = true;
-+  video.preload = 'auto';
-+  try {
-+    const loaded = waitFor(video, 'loadeddata', signal);
-+    video.src = blobUrl;
-+    await loaded;
-+    const { duration } = video;
-+    if (!Number.isFinite(duration) || duration <= 0 || signal.aborted) throw new Error('No duration');
-+    const layout = getStripLayout(video.videoWidth, video.videoHeight);
-+    const canvas = document.createElement('canvas');
-+    canvas.width = layout.width;
-+    canvas.height = layout.height;
-+    const ctx = canvas.getContext('2d');
-+    if (!ctx) throw new Error('No canvas');
-+    ctx.fillStyle = '#ffffff';
-+    ctx.fillRect(0, 0, canvas.width, canvas.height);
-+    for (const [index, marker] of markers.entries()) {
-+      const at = marker * duration / 1000;
-+      if (video.currentTime !== at) {
-+        const seek = waitFor(video, 'seeked', signal);
-+        video.currentTime = at;
-+        await seek;
-+      }
-+      if (signal.aborted) throw new Error('Cancelled');
-+      ctx.drawImage(video, index * layout.dx, index * layout.dy, layout.frameWidth, layout.frameHeight);
-+    }
-+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.94));
-+    if (!blob || blob.type !== 'image/jpeg' || signal.aborted) throw new Error('Cannot export');
-+    return { blob, duration };
-+  } finally {
-+    video.removeAttribute('src');
-+    video.load();
++export function findMatches(words: TimedWord[], query: string): Match[] {
++  const parts = query.trim().split(/\s+/).map(fold).filter(Boolean);
++  if (!parts.length) return [];
++  const tokens = words.map((w, index) => ({ index, term: fold(w.text) })).filter((t) => t.term);
++  const groups = chapters(words);
++  const hits: Match[] = [];
++  let group = 0;
++  for (let i = 0; i + parts.length <= tokens.length; i++) {
++    if (!parts.every((p, k) => k === parts.length - 1
++      ? tokens[i + k].term.startsWith(p) : tokens[i + k].term === p)) continue;
++    const first = tokens[i].index;
++    const last = tokens[i + parts.length - 1].index;
++    while (groups[group].to < first) group++;
++    const { from, to } = groups[group];
++    hits.push({ from: Math.max(from, first - 10), to: Math.max(last, Math.min(to, last + 8)), first, last });
 +  }
++  return hits;
 +}
-diff --git a/src/types/language.d.ts b/src/types/language.d.ts
-index 59a4731..1f17229 100644
---- a/src/types/language.d.ts
-+++ b/src/types/language.d.ts
-@@ -2503,6 +2503,9 @@ export interface LangPair {
-   'AttachmentMenuUngroupAllMedia': undefined;
-   'AttachmentMenuEnableSpoiler': undefined;
-   'AttachmentMenuDisableSpoiler': undefined;
-+  'Filmstrip': undefined;
-+  'FilmstripUse': undefined;
-+  'FilmstripError': undefined;
-   'AttachmentDragAddItems': undefined;
-   'AttachmentCaptionPlaceholder': undefined;
-   'MessageSummaryTitle': undefined;
-@@ -6015,6 +6018,9 @@ export interface LangPairWithVariables<V = LangVariable> {
-     'status': V;
-     'onlineCount': V;
-   };
-+  'FilmstripFrame': {
-+    'index': V;
-+  };
-   'LeaveGroupTitle': {
-     'group': V;
-   };
-@@ -9168,6 +9174,11 @@ export interface LangKeyGroups {
-       | 'GroupStatusWithOnline';
-     variables: 'onlineCount' | 'status';
-   };
-+  'index': {
-+    keys:
-+      | 'FilmstripFrame';
-+    variables: 'index';
-+  };
-   'group': {
-     keys:
-       | 'LeaveGroupTitle';
++
++export function clock(seconds: number) {
++  const s = Math.max(0, Math.floor(seconds));
++  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
++}
++
++// Telegram packs 100 five-bit samples little-endian. Take adjacent peaks to fit small screens.
++export function peaks(bytes?: number[]) {
++  if (!bytes?.length) return [];
++  const count = Math.min(100, Math.floor(bytes.length * 8 / 5));
++  const result: number[] = [];
++  for (let i = 0; i < count; i++) {
++    const offset = (i * 5) >> 3;
++    const sample = ((bytes[offset] | ((bytes[offset + 1] || 0) << 8)) >> ((i * 5) % 8)) & 31;
++    const j = Math.floor(i / 2);
++    result[j] = Math.max(result[j] || 0, sample);
++  }
++  return result;
++}

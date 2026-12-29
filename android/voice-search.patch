@@ -1,0 +1,437 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index 64cc01d..3dad6d5 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -1712,6 +1712,7 @@ public class ChatActivity extends BaseFragment implements
+     private final static int view_as_topics = 59;
+ 
+     private final static int search = 40;
++    private final static int search_voice_messages = 76;
+ 
+     private final static int topic_close = 60;
+     private final static int open_forum = 61;
+@@ -4084,6 +4085,8 @@ public class ChatActivity extends BaseFragment implements
+                     getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of("/settings", dialog_id, null, null, null, false, null, null, null, true, 0, 0, null, false));
+                 } else if (id == search) {
+                     openSearchWithText(isSupportedTags() ? "" : null);
++                } else if (id == search_voice_messages) {
++                    VoiceSearchSheet.open(ChatActivity.this);
+                 } else if (id == translate) {
+                     getMessagesController().getTranslateController().setHideTranslateDialog(getDialogId(), false, true);
+                     if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
+@@ -4491,6 +4494,9 @@ public class ChatActivity extends BaseFragment implements
+ 
+             if (searchItem != null) {
+                 headerItem.lazilyAddSubItem(search, R.drawable.msg_search, LocaleController.getString(R.string.Search));
++                if (VoiceSearchSheet.available(this)) {
++                    headerItem.lazilyAddSubItem(search_voice_messages, R.drawable.msg_search, VoiceSearchSheet.label());
++                }
+             }
+             if (ChatObject.isBoostSupported(currentChat) && (getUserConfig().isPremium() || ChatObject.isBoosted(chatInfo) || ChatObject.hasAdminRights(currentChat))) {
+                 RLottieDrawable drawable = new RLottieDrawable(R.raw.boosts, dp(24), dp(24));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/VoiceSearchMatcher.java b/TMessagesProj/src/main/java/org/telegram/ui/VoiceSearchMatcher.java
+new file mode 100644
+index 0000000..296caa0
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/VoiceSearchMatcher.java
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++package org.telegram.ui;
++
++import java.util.ArrayList;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/** Pure Java. Character ranges are UTF-16 indices, as in ChatMessageCell.drawSpokenWord. */
++final class VoiceSearchMatcher {
++    private static final Pattern TOKEN = Pattern.compile("[\\p{L}\\p{M}\\p{N}]+");
++    private final Pattern pattern;
++
++    static final class Hit {
++        final int from, to, ms;
++
++        Hit(int from, int to, int ms) {
++            this.from = from;
++            this.to = to;
++            this.ms = ms;
++        }
++    }
++
++    private static String fold(String s) {
++        // Keep offsets stable even with case mappings that change a string's length.
++        return s.replace('ё', 'е').replace('Ё', 'Е');
++    }
++
++    VoiceSearchMatcher(String query) {
++        Matcher tokens = TOKEN.matcher(fold(query));
++        StringBuilder expression = new StringBuilder();
++        while (tokens.find()) {
++            if (expression.length() != 0) expression.append("[^\\p{L}\\p{M}\\p{N}]++");
++            expression.append(Pattern.quote(tokens.group()));
++        }
++        pattern = expression.length() == 0 ? null
++            : Pattern.compile(expression.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
++    }
++
++    boolean empty() {
++        return pattern == null;
++    }
++
++    // One result per spoken occurrence. Never bridge two messages or invent missing times.
++    ArrayList<Hit> find(String text, int[] words, int limit) {
++        ArrayList<Hit> hits = new ArrayList<>();
++        if (empty() || text == null || words == null || words.length % 4 != 0 || limit < 1) {
++            return hits;
++        }
++        int end = 0, time = 0;
++        for (int i = 0; i < words.length; i += 4) {
++            int a = words[i], b = words[i + 1], start = words[i + 2], stop = words[i + 3];
++            if (a < end || a >= b || b > text.length() || start < time || stop < start) {
++                return hits;
++            }
++            end = b;
++            time = start;
++        }
++        Matcher found = pattern.matcher(fold(text));
++        int i = 0;
++        while (found.find() && hits.size() < limit) {
++            while (i < words.length && words[i + 1] <= found.start()) i += 4;
++            if (i == words.length) break;
++            if (words[i] <= found.start()) {
++                hits.add(new Hit(found.start(), found.end(), words[i + 2]));
++            }
++        }
++        return hits;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/VoiceSearchSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/VoiceSearchSheet.java
+new file mode 100644
+index 0000000..2dab141
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/VoiceSearchSheet.java
+@@ -0,0 +1,325 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++package org.telegram.ui;
++
++import android.app.Activity;
++import android.graphics.Typeface;
++import android.text.Editable;
++import android.text.InputFilter;
++import android.text.InputType;
++import android.text.SpannableString;
++import android.text.Spanned;
++import android.text.TextWatcher;
++import android.text.style.ForegroundColorSpan;
++import android.text.style.StyleSpan;
++import android.view.Gravity;
++import android.view.View;
++import android.view.inputmethod.EditorInfo;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.DialogObject;
++import org.telegram.messenger.FileLoader;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.MediaController;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.NotificationCenter;
++import org.telegram.messenger.Utilities;
++import org.telegram.ui.ActionBar.BottomSheet;
++import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.Components.TranscribeButton;
++
++import java.io.File;
++import java.text.DateFormat;
++import java.util.ArrayList;
++import java.util.Date;
++import java.util.Locale;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++/** A transient search of this chat's loaded, on-device TinyASR transcripts. */
++final class VoiceSearchSheet implements NotificationCenter.NotificationCenterDelegate {
++    private static final int LIMIT = 30;
++    private static final int[] EVENTS = {
++        NotificationCenter.messagesDeleted, NotificationCenter.removeAllMessagesFromDialog,
++        NotificationCenter.replaceMessagesObjects, NotificationCenter.voiceTranscriptionUpdate,
++        NotificationCenter.appDidLogout, NotificationCenter.closeChats
++    };
++
++    static boolean available(ChatActivity chat) {
++        return chat.getChatMode() == ChatActivity.MODE_DEFAULT && !chat.isInPreviewMode()
++            && !chat.isSecretChat() && !DialogObject.isEncryptedDialog(chat.getDialogId())
++            && !chat.getMessagesController().isPeerNoForwards(chat.getDialogId())
++            && (!chat.isThreadChat() || chat.getTopicId() != 0);
++    }
++
++    private static String tr(String en, String ru) {
++        return "ru".equals(LocaleController.getInstance().getCurrentLocale().getLanguage()) ? ru : en;
++    }
++
++    static String label() {
++        return tr("Search voice messages", "Поиск по голосовым");
++    }
++
++    static void open(ChatActivity chat) {
++        if (chat.getParentActivity() == null || !available(chat)) return;
++        VoiceSearchSheet search = new VoiceSearchSheet(chat);
++        chat.showDialog(search.sheet);
++    }
++
++    private final ChatActivity chat;
++    private final Activity context;
++    private final long dialog, topic, uid;
++    private final int account, ink, muted, accent;
++    private final NotificationCenter center;
++    private final BottomSheet sheet;
++    private final EditText field;
++    private final LinearLayout rows;
++    private final ScrollView scroll;
++    private final TextView status;
++    private final Runnable refresh = this::search;
++    private volatile int generation;
++
++    private VoiceSearchSheet(ChatActivity host) {
++        chat = host;
++        context = chat.getParentActivity();
++        account = chat.getCurrentAccount();
++        uid = chat.getUserConfig().getClientUserId();
++        dialog = chat.getDialogId();
++        topic = chat.getTopicId();
++        center = chat.getNotificationCenter();
++        ink = chat.getThemedColor(Theme.key_windowBackgroundWhiteBlackText);
++        muted = chat.getThemedColor(Theme.key_windowBackgroundWhiteGrayText);
++        accent = chat.getThemedColor(Theme.key_windowBackgroundWhiteBlueText);
++
++        LinearLayout body = new LinearLayout(context);
++        body.setOrientation(LinearLayout.VERTICAL);
++        body.setPadding(dp(16), dp(12), dp(16), dp(12));
++        TextView title = line(body, label(), 20, ink);
++        title.setTypeface(Typeface.DEFAULT_BOLD);
++        field = new EditText(context);
++        field.setSingleLine(true);
++        field.setHint(tr("Find a word or phrase", "Найти слово или фразу"));
++        field.setTextColor(ink);
++        field.setHintTextColor(muted);
++        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
++        field.setFilters(new InputFilter[] { new InputFilter.LengthFilter(80) });
++        field.setSaveEnabled(false);
++        field.setOnEditorActionListener((v, action, event) -> {
++            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
++            AndroidUtilities.hideKeyboard(field);
++            return true;
++        });
++        body.addView(field, new LinearLayout.LayoutParams(-1, dp(52)));
++        status = line(body, "", 13, muted);
++        scroll = new ScrollView(context);
++        rows = new LinearLayout(context);
++        rows.setOrientation(LinearLayout.VERTICAL);
++        scroll.addView(rows);
++        body.addView(scroll, new LinearLayout.LayoutParams(-1, dp(256)));
++        sheet = new BottomSheet.Builder(context, true, chat.getResourceProvider())
++            .setCustomView(body).create();
++        sheet.setCanDismissWithSwipe(false);
++        field.addTextChangedListener(new TextWatcher() {
++            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
++            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
++            @Override public void afterTextChanged(Editable s) { schedule(); }
++        });
++        body.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
++            @Override public void onViewAttachedToWindow(View v) {
++                for (int id : EVENTS) center.addObserver(VoiceSearchSheet.this, id);
++                field.requestFocus();
++                field.postDelayed(() -> { if (active()) AndroidUtilities.showKeyboard(field); }, 200);
++                schedule();
++            }
++
++            @Override public void onViewDetachedFromWindow(View v) {
++                ++generation;
++                field.removeCallbacks(refresh);
++                for (int id : EVENTS) center.removeObserver(VoiceSearchSheet.this, id);
++                rows.removeAllViews();
++            }
++        });
++    }
++
++    @Override public void didReceivedNotification(int id, int source, Object... args) {
++        if (id == NotificationCenter.closeChats || id == NotificationCenter.appDidLogout) {
++            sheet.dismiss();
++        } else {
++            // Deletions and edits invalidate displayed ranges, even during a search.
++            schedule();
++        }
++    }
++
++    private TextView line(LinearLayout parent, CharSequence content, int size, int color) {
++        TextView view = new TextView(context);
++        view.setText(content);
++        view.setTextColor(color);
++        view.setTextSize(size);
++        view.setPadding(dp(6), dp(6), dp(6), dp(6));
++        view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++        parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
++        return view;
++    }
++
++    private boolean active() {
++        return sheet.isShowing() && !context.isFinishing() && chat.getParentActivity() == context
++            && chat.getCurrentAccount() == account && uid != 0 && uid == chat.getUserConfig().getClientUserId()
++            && chat.getDialogId() == dialog && chat.getTopicId() == topic && available(chat);
++    }
++
++    private boolean allowed(MessageObject m) {
++        return m != null && m.currentAccount == account && m.messageOwner != null
++            && m.getId() > 0 && m.getDialogId() == dialog && (topic == 0 || m.getTopicId() == topic)
++            && !m.deleted && !m.deletedByThanos && !m.isRestrictedMessage && !m.scheduled
++            && !m.messageOwner.noforwards && !m.isSponsored() && m.isSent() && m.isVoice()
++            && !m.isVoiceOnce() && !m.isSecretMedia() && !m.isEphemeral() && !m.translated
++            && m.messageOwner.voiceTranscriptionLocal && m.messageOwner.voiceTranscriptionFinal
++            && m.messageOwner.voiceTranscription != null && m.messageOwner.voiceTranscriptionWords != null
++            && m.messageOwner.voiceTranscriptionWords.length > 0 && TranscribeButton.useLocal(m);
++    }
++
++    private static final class Note {
++        final MessageObject message;
++        final String text;
++        final int[] words;
++        final int id;
++        ArrayList<VoiceSearchMatcher.Hit> hits;
++
++        Note(MessageObject m) {
++            message = m;
++            text = m.messageOwner.voiceTranscription;
++            words = m.messageOwner.voiceTranscriptionWords;
++            id = m.getId();
++        }
++    }
++
++    private boolean current(Note n) {
++        MessageObject m = n.message;
++        return chat.messages.contains(m) && allowed(m) && m.getId() == n.id
++            && n.text.equals(m.messageOwner.voiceTranscription)
++            && n.words == m.messageOwner.voiceTranscriptionWords;
++    }
++
++    private void schedule() {
++        ++generation;
++        field.removeCallbacks(refresh);
++        rows.removeAllViews();
++        status.setText("");
++        scroll.scrollTo(0, 0);
++        field.postDelayed(refresh, 150);
++    }
++
++    private void search() {
++        if (!active()) {
++            sheet.dismiss();
++            return;
++        }
++        final int request = generation;
++        final VoiceSearchMatcher matcher = new VoiceSearchMatcher(field.getText().toString());
++        final ArrayList<Note> notes = new ArrayList<>();
++        for (MessageObject m : chat.messages) {
++            if (allowed(m)) notes.add(new Note(m));
++        }
++        if (notes.isEmpty()) {
++            status.setText(tr("No local transcripts in the loaded messages.", "В загруженных сообщениях нет локальных расшифровок."));
++            line(rows, tr("Enable local speech recognition and transcribe a voice message in this chat first.",
++                "Включите локальное распознавание речи и расшифруйте голосовые в этом чате."), 16, ink);
++            return;
++        }
++        if (matcher.empty()) {
++            status.setText(tr("On this device · Voice notes in view: ", "На устройстве · Загружено расшифровок: ") + notes.size());
++            return;
++        }
++        status.setText(tr("Searching on this device…", "Поиск на устройстве…"));
++        // Only read the immutable, completed transcript data off the UI thread.
++        Utilities.searchQueue.postRunnable(() -> {
++            int remaining = LIMIT + 1;
++            for (Note n : notes) {
++                if (request != generation) return;
++                n.hits = matcher.find(n.text, n.words, remaining);
++                remaining -= n.hits.size();
++                if (remaining == 0) break;
++            }
++            AndroidUtilities.runOnUIThread(() -> {
++                if (request != generation || !active()) return;
++                int count = 0;
++                DateFormat format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT,
++                    LocaleController.getInstance().getCurrentLocale());
++                for (Note n : notes) {
++                    if (n.hits == null || n.hits.isEmpty() || !current(n)) continue;
++                    for (VoiceSearchMatcher.Hit hit : n.hits) {
++                        if (++count > LIMIT) break;
++                        addResult(n, hit, format);
++                    }
++                }
++                status.setText(count == 0 ? tr("No matches in loaded transcripts", "Совпадений в загруженных расшифровках нет")
++                    : (count > LIMIT ? tr("First 30 matches", "Первые 30 совпадений")
++                        : tr("Matches: ", "Совпадений: ") + count) + tr("  ·  Tap to play", "  ·  Нажмите для прослушивания"));
++            });
++        });
++    }
++
++    private void addResult(Note n, VoiceSearchMatcher.Hit h, DateFormat format) {
++        int begin = Math.max(0, h.from - 28), end = Math.min(n.text.length(), h.to + 48);
++        if (begin > 0 && Character.isLowSurrogate(n.text.charAt(begin))) --begin;
++        if (end < n.text.length() && Character.isLowSurrogate(n.text.charAt(end))) ++end;
++        String header = String.format(Locale.ROOT, "▶  %d:%02d   ·   %s\n", h.ms / 60000,
++            h.ms / 1000 % 60, format.format(new Date(n.message.messageOwner.date * 1000L)));
++        String prefix = header + (begin == 0 ? "" : "…");
++        SpannableString display = new SpannableString(prefix + n.text.substring(begin, end)
++            + (end == n.text.length() ? "" : "…"));
++        int a = prefix.length() + h.from - begin, b = prefix.length() + h.to - begin;
++        display.setSpan(new ForegroundColorSpan(muted), 0, header.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++        display.setSpan(new ForegroundColorSpan(accent), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++        display.setSpan(new StyleSpan(Typeface.BOLD), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++        TextView row = line(rows, display, 16, ink);
++        row.setMinHeight(dp(64));
++        row.setOnClickListener(v -> play(n, h.ms));
++    }
++
++    private void play(Note n, int ms) {
++        if (!active() || !current(n)) {
++            sheet.dismiss();
++            return;
++        }
++        MessageObject m = n.message;
++        String path = m.messageOwner.attachPath;
++        if ((path == null || path.isEmpty() || !new File(path).isFile())
++                && !FileLoader.getInstance(account).getPathToMessage(m.messageOwner).isFile()) {
++            status.setText(tr("Download this voice message first", "Сначала загрузите голосовое сообщение"));
++            return;
++        }
++        MediaController player = MediaController.getInstance();
++        MessageObject other = player.getPlayingMessageObject();
++        // Upstream's isSamePlayingMessage compares dialog & message IDs, but not account IDs.
++        if (other != null && other.currentAccount != account) {
++            status.setText(tr("Stop playback in the other account first", "Сначала остановите плеер в другом аккаунте"));
++            return;
++        }
++        if ((m.audioDurationMs > 0 && ms >= m.audioDurationMs)
++                || (m.audioDurationMs == 0 && m.getDuration() > 0 && ms >= (m.getDuration() + 1) * 1000)) {
++            status.setText(tr("Time unavailable", "Метка времени недоступна"));
++            return;
++        }
++        // Suppress a saved resume position on long notes. Seek in ms, not rounded duration fractions.
++        float previous = m.forceSeekTo;
++        m.forceSeekTo = 0;
++        boolean started;
++        try {
++            started = player.playMessage(m);
++        } finally {
++            m.forceSeekTo = previous;
++        }
++        MessageObject now = player.getPlayingMessageObject();
++        if (started && now != null && now.currentAccount == account && now.getDialogId() == dialog
++                && now.getId() == n.id && player.seekToProgressMs(m, ms)) {
++            sheet.dismiss();
++        } else {
++            status.setText(tr("Could not jump to this word", "Не удалось перейти к слову"));
++        }
++    }
++}

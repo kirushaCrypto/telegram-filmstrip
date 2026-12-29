@@ -1,102 +1,72 @@
-# Filmstrip for Telegram Web A
+# Voice Search for Telegram Web A
 
-Pick three moments from a clip, adjust the markers and preview a single photo. All three frames are extracted on the device.
+Was the shoot on Friday morning or in the afternoon? Type **Friday** once to find the spoken word across voice messages in a chat. Tap a result to hear it, or jump straight to that moment in the original message.
 
-[Watch the 18-second video](media/demo.mp4) · [Integration patch](changes.patch) · [UI source](Sources/src/components/middle/composer/Filmstrip.tsx) · [Tests](Sources/src/components/middle/composer/helpers/filmstrip.test.ts)
+[Watch the 22-second recording](media/demo.mp4) · [Web A patch](changes.patch) · [UI](src/components/middle/search/VoiceSearch.tsx) · [Search and chapter logic](src/components/middle/search/voiceIndex.ts) · [Android experiment](android/README.md)
 
-<a href="media/demo.mp4"><img src="media/preview.png" width="310" alt="Three local video frames with adjustable markers"></a>
+<a href="media/demo.mp4"><img src="media/preview.png" width="310" alt="Friday highlighted in two voice messages at 0:04 and 0:09"></a>
 
-Recorded in the modified Telegram Web A interface with a fictional group and an offline test fixture. The video stops before sending. A separate browser test clicks Send and checks the intercepted client action. No live account or delivery was involved.
+## What happens on screen
 
-## Try it
+The screen recording shows the modified Web A client with a fictional Studio Crew group. After the first indexing pass, Nora’s and Mia’s voice messages match at approximately 0:04 and 0:09. The chapter view lets you save the request for a price list and turn that clip into a local checklist item. **Show in chat** focuses the original message and starts the Telegram player just before the word.
 
-Pick three moments from one local video and share them as a single photo. Choose Attach → Photo or Video → verification/orbit.mp4. In Send Video, choose More options → Create Filmstrip. Move the three markers, then choose Use as Photo. Review the JPEG in Send Photo. Sending is a separate action.
+The recording begins with both voice messages already indexed. The review fixture provides synthetic audio and local model files. Web A decodes the Opus recordings and runs its own TinyASR WebAssembly worker from scratch. No transcript, search hits or word offsets are supplied to the client. The recording uses touch indicators and synchronized sound from the two original clips. It contains no live account data.
 
-### Behavior and boundaries
+## How to try it
 
-This lives in the attachment preview menu for a single, unedited, supported video sent as media, with photo permission. The timeline enforces ordered positions. A local video element seeks to each point and a canvas produces a JPEG up to 1920 pixels on its longest edge. Landscape frames stack vertically. Portrait frames sit side by side. An abort controller cancels obsolete reads. The component releases video resources and preview URLs. Closing the editor before applying keeps the video. Applying replaces only the draft attachment. Reattach the original to use the video again.
+1. Open a chat with played voice notes. Select the waveform with the magnifier next to the chat menu.
+2. Choose **Index** to allow downloads of any required audio and language models. Wait for the local pass to finish. In the review build type **Friday** or **Friday morning**.
+3. Preview either match. Open Mia’s **Chapters**, scroll to the price list request and select **Save moment**.
+4. Go back, open the bookmark icon and choose **Make task**, then **Mark done**. Return to the results and select **Show in chat**.
 
-The browser must decode the source. Retry handles failed reads after the editor opens. Very short clips can resolve multiple times to the same frame. The synthetic sample is an original geometric animation, with its C++ generator included. There is no remote processor or new transport. The resulting image is independent of video cover selection.
+## Build the patch
 
-## Apply to Web A
-
-Apply changes.patch to the pinned upstream below. Sources/ contains the full modified files from the standalone change for inspection. WEB_A_REVISION records the tested standalone Web A commit in the development workspace. Only the patch belongs in the client. The verification directory is for offline review.
-
-### Linux or macOS
-
-From a clean clone of this repository with Git, Node.js and npm installed, run the following in Bash. The public upstream checkout is pinned to the revision used for this contribution.
+Use a clean checkout of [Telegram Web A 13.0.9](https://github.com/Ajaxy/telegram-tt/tree/5ccf8da8192c3013ef64609d4624dc94b33a3c6a). Run these commands in Bash from the root of this contribution. The upstream project specifies Node ^24.15 or ^26 and npm ^12. The tested host used Node 24.24.0 on Linux. Only changes.patch belongs in the client. The src directory mirrors the full modified files for review.
 
 ```bash
 set -e
 git init web-a
 cd web-a
 git remote add origin https://github.com/Ajaxy/telegram-tt.git
-git fetch --depth 1 origin 5ccf8da8192c3013ef64609d4624dc94b33a3c6a
+git fetch --depth 1 origin "$(cat ../WEB_A_REVISION)"
 git checkout --detach FETCH_HEAD
 git apply --check ../changes.patch
 git apply ../changes.patch
 npm ci --no-audit --no-fund
 mkdir -p tests
 test -f tests/init.ts || cp ../verification/init.ts tests/init.ts
-APP_ENV=test npm run build:dev -- --outDir ../client-build
 npm test
+node_modules/.bin/tsc -p tsconfig.app.json --noEmit
+APP_ENV=test npm run build:dev -- --outDir ../client-build
 ```
 
-To run the optional offline UI check, continue in the same directory. It requires Python 3.12 and a Chromium build capable of decoding H.264 for video tests.
+The pinned client references an ignored test initializer. The included one-line shim imports jest-dom matchers. No changes to the upstream dependency manifest are needed.
+
+## Reproduce the offline recording
+
+Continue in the same web-a checkout. Use a disposable profile and a clean checkout without credentials. The review tools serve files only on 127.0.0.1 port 1235. The first setup downloads the pinned assets. Each browser review starts with fresh state.
 
 ```bash
+node ../asr/setup.mjs
 python3 -m venv ../review-env
 source ../review-env/bin/activate
 python -m pip install playwright==1.62.0
 python -m playwright install chromium
 python ../verification/builder.py
 python ../verification/test_ui.py
+python ../verification/review.py
 ```
 
-### Windows
+Run one review process at a time. The interactive preview needs a display. For an existing compatible Chromium, set CHROMIUM_PATH to its executable. The headless run used @sparticuz/chromium 158.0.1. With FFmpeg on PATH, running `python ../verification/record.py` replaces the walkthrough and preview. The soundtrack cues are specific to these two recordings.
 
-Run the following in PowerShell 7 from the directory containing this README. Use a short local path and a new checkout. Git, Node.js and npm are required. The upstream package requests Node ^24.15 or ^26 and npm ^12. This review used Linux, Node 24.24.0 and npm 11.21.3, which emitted an engine warning. The lockfile and production dependencies are unchanged. The first fetch, npm install and Playwright setup need network access.
+The review build stages a test entry point, seeds model files in browser storage, mounts the real MiddleColumn, and uses Web A’s media loader and playback actions. A build-only plugin enables the client’s normal animated icon worker under APP_ENV=test. No authentication or Telegram backend connection is needed. Never deploy the review build. [ASR utilities](asr/README.md) include a separate command-line recognizer for audio checks.
 
-```powershell
-git init web-a
-Set-Location web-a
-git remote add origin https://github.com/Ajaxy/telegram-tt.git
-git fetch --depth 1 origin 5ccf8da8192c3013ef64609d4624dc94b33a3c6a
-git checkout --detach FETCH_HEAD
-npm ci --no-audit --no-fund
-if (!(Test-Path tests/init.ts)) {
-  New-Item -ItemType Directory -Force tests | Out-Null
-  Copy-Item ../verification/init.ts tests/init.ts
-}
-npm test
-git apply --check ../changes.patch
-git apply ../changes.patch
-$env:APP_ENV = "test"
-npm run build:dev -- --outDir ../client-build
-npm test
-```
+## Scope and verification
 
-The pinned public checkout references a missing, ignored tests/init.ts. The one-line setup file imports the installed jest-dom matchers for Vitest. It stays outside the change. Expect 167 tests at baseline and 170 after patching. The client build runs in development mode with APP_ENV=test. It does not require a Telegram account. A normal live dev server has separate prerequisites in the upstream README.
+- The opt-in index covers up to 20 recent eligible voice messages in the loaded thread. It skips unplayed, protected, ephemeral, timed, scheduled and pending messages. Each note is limited to 10 minutes and 4 MiB. Search uses normalized words and a final prefix, with repeated matches at distinct offsets.
+- Chapter boundaries follow pauses, punctuation and a word limit. They are approximate. Bookmarks and tasks stay in the mounted chat only. They are not sent to Saved Messages or synced as Telegram tasks. The client can retain its usual media and model caches.
+- In the normal client audio and language models may be downloaded. This feature adds no external transcription service. Search text, recognized words and PCM are processed locally. The standard player and chat actions retain their normal network behavior.
+- Verified patch application, TypeScript, the Web A development build and 173 tests including six new search tests. The loopback UI test exercised actual recognition, both matches, Escape and reopening, preview playback, bookmarking, task completion, chapters and seeking in chat. No live-account, physical-device or Safari test was performed.
+- The [separate native Android patch](android/README.md) searches existing local transcripts. It has 22 matcher checks and patch application checks. A full Android build remains unverified.
 
-### Exercise the UI locally
-
-Use an empty checkout with no Telegram environment variables or account data. Continue from web-a with Python 3.12 and an H.264-capable Chromium build. These optional review tools stay outside the client change.
-
-```powershell
-python -m venv ../review-env
-$py = "../review-env/Scripts/python.exe"
-& $py -m pip install playwright==1.62.0
-& $py -m playwright install chromium
-$env:PYTHONUTF8 = "1"
-& $py ../verification/builder.py
-& $py ../verification/test_ui.py
-& $py ../verification/review.py film --dark
-```
-
-The Vite review build uses the patched MiddleColumn, Composer, dialogs and actual UI events. It mounts a fictional group, injects a fixed clock in Europe/Moscow and replaces the backend with an in-memory action recorder. The test server listens on 127.0.0.1 port 1235. The Playwright context blocks external HTTP, WebSockets and service workers. Run only one review command at a time. Press Enter in the terminal to close an interactive preview. Add --dark for dark mode. Keep verification outside the app and never deploy its output. The builder temporarily stages three files at the checkout root, refusing to overwrite them.
-
-Headless UI checks used Playwright Python 1.62.0 with a separate Chromium binary from @sparticuz/chromium 158.0.1. Set CHROMIUM_PATH to a local compatible executable if your Playwright browser lacks H.264. The PowerShell instructions and headed mode have not been tested on Windows. The recorded work was verified on Chromium in Linux. No live delivery, iOS Safari, physical iPhone or production deployment was tested.
-
-### Attribution
-
-Independent contribution for Telegram Web A 13.0.9. Based on [Ajaxy/telegram-tt](https://github.com/Ajaxy/telegram-tt/tree/5ccf8da8192c3013ef64609d4624dc94b33a3c6a) by Alexander Zinchuk and contributors. Changes dated 2026-12-29. Source, modifications and review code are provided under GPL-3.0-or-later. See LICENSE. Upstream copyright and third-party notices remain applicable. This work is unaffiliated with Telegram.
+Independent contribution by Kirill, built with AI assistance, 29 December 2026. Unaffiliated with Telegram. Derived from Telegram Web A by Alexander Zinchuk and contributors. The Web A changes and review code are provided under [GPL-3.0-or-later](LICENSE). The Android patch and third-party components have their own notices. The two fictional voice notes are synthetic test material.
