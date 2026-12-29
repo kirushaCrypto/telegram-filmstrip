@@ -1,0 +1,529 @@
+diff --git a/src/assets/localization/fallback.strings b/src/assets/localization/fallback.strings
+index 2a39f2d..04eb494 100644
+--- a/src/assets/localization/fallback.strings
++++ b/src/assets/localization/fallback.strings
+@@ -3428,6 +3428,10 @@
+ "AttachmentReplaceAudio_other" = "Replace {count} Audios";
+ "AttachmentReplaceFile_one" = "Replace File";
+ "AttachmentReplaceFile_other" = "Replace {count} Files";
++"Filmstrip" = "Create Filmstrip";
++"FilmstripUse" = "Use as Photo";
++"FilmstripFrame" = "Frame {index}";
++"FilmstripError" = "Couldn’t read this video. Try again or choose another file.";
+ "AttachmentSendPhoto_one" = "Send Photo";
+ "AttachmentSendPhoto_other" = "Send {count} Photos";
+ "AttachmentSendVideo_one" = "Send Video";
+diff --git a/src/components/common/Composer.tsx b/src/components/common/Composer.tsx
+index 91a26dc..99f0291 100644
+--- a/src/components/common/Composer.tsx
++++ b/src/components/common/Composer.tsx
+@@ -3536,6 +3536,7 @@ const Composer = ({
+         shouldSchedule={canSchedule && isInScheduledList}
+         canSchedule={canSchedule}
+         canSendGifs={canSendGifs}
++        canSendPhotos={canSendPhotos}
+         forceDarkTheme={isInStoryViewer}
+         onSendSilent={handleSendSilentAttachments}
+         onSend={handleSendAttachmentsFromModal}
+diff --git a/src/components/middle/composer/AttachmentModal.module.scss b/src/components/middle/composer/AttachmentModal.module.scss
+index 2505c77..32b1514 100644
+--- a/src/components/middle/composer/AttachmentModal.module.scss
++++ b/src/components/middle/composer/AttachmentModal.module.scss
+@@ -282,3 +282,8 @@
+     stroke-dashoffset: -19;
+   }
+ }
++
++.stripPhoto > img {
++  object-fit: contain;
++  background: var(--color-background-secondary);
++}
+diff --git a/src/components/middle/composer/AttachmentModal.tsx b/src/components/middle/composer/AttachmentModal.tsx
+index 6d1583c..a0c30d4 100644
+--- a/src/components/middle/composer/AttachmentModal.tsx
++++ b/src/components/middle/composer/AttachmentModal.tsx
+@@ -23,6 +23,7 @@ import {
+ } from '../../../global/selectors';
+ import { selectCurrentLimit } from '../../../global/selectors/limits';
+ import { selectLanguageCode } from '../../../global/selectors/settings';
++import { revokeAttachmentUrls } from '../../../util/attachments';
+ import buildClassName from '../../../util/buildClassName';
+ import captureEscKeyListener from '../../../util/captureEscKeyListener';
+ import calcTextLineHeightAndCount from '../../../util/element/calcTextLineHeightAndCount';
+@@ -58,6 +59,7 @@ import MenuItem from '../../ui/MenuItem';
+ import Modal from '../../ui/Modal';
+ import AttachmentModalItem from './AttachmentModalItem';
+ import CustomSendMenu from './CustomSendMenu.async';
++import Filmstrip from './Filmstrip';
+ import MessageInput from './MessageInput.async';
+ import SymbolMenuButton from './SymbolMenuButton';
+ 
+@@ -81,6 +83,7 @@ export type OwnProps = {
+   canScheduleUntilOnline?: boolean;
+   canSchedule?: boolean;
+   canSendGifs?: boolean;
++  canSendPhotos?: boolean;
+   starsForAllMessages: number;
+   shouldSendGrouped: boolean;
+   onSendGroupedChange: (shouldSendGrouped: boolean) => void;
+@@ -149,6 +152,7 @@ const AttachmentModal = ({
+   canScheduleUntilOnline,
+   canSchedule,
+   canSendGifs,
++  canSendPhotos,
+   starsForAllMessages,
+   shouldSendGrouped,
+   shouldOpenMessageMediaEditor,
+@@ -190,6 +194,15 @@ const AttachmentModal = ({
+   const notEditingFile = isEditingMessageFile !== 'file';
+   const hasGifFromPicker = renderingAttachments?.some((a) => a.gif);
+ 
++  const [stripPhotoId, setStripPhotoId] = useState<string>();
++  const [filmstripId, setFilmstripId] = useState<string>();
++  const closeFilmstrip = useLastCallback(() => setFilmstripId(undefined));
++  const source = attachments.length === 1 ? attachments[0] : undefined;
++  const filmstripSource = isForMessage && !isEditing && canSendPhotos && source?.blobUrl.startsWith('blob:')
++    && SUPPORTED_VIDEO_CONTENT_TYPES.has(source.mimeType) && !source.gif && !source.shouldSendAsGif
++    && !source.isRoundVideo && !source.editState && !source.videoProcessing && !source.isPreparing
++    && !source.sourceBlobUrl ? source : undefined;
++  const isMakingStrip = Boolean(filmstripSource && filmstripId === filmstripSource.uniqueId);
+   const [isSymbolMenuOpen, openSymbolMenu, closeSymbolMenu] = useFlag();
+   const [editingAttachmentIndex, setEditingAttachmentIndex] = useState<number | undefined>(undefined);
+   const [hasEditorGhost, setHasEditorGhost] = useState<boolean | undefined>();
+@@ -354,7 +367,9 @@ const AttachmentModal = ({
+     getIsCaptionMentionEnabled, getIsCaptionTooltipEnabled, getRichEditorTooltipContext, getTooltipBoundary,
+   ]);
+ 
+-  useEffect(() => (isOpen ? captureEscKeyListener(onClear) : undefined), [isOpen, onClear]);
++  useEffect(() => (
++    isOpen && !isMakingStrip ? captureEscKeyListener(onClear) : undefined
++  ), [isMakingStrip, isOpen, onClear]);
+ 
+   useEffect(() => {
+     if (isOpen) {
+@@ -431,7 +446,7 @@ const AttachmentModal = ({
+   const sendAttachments = useLastCallback((
+     isSilent?: boolean, scheduledAt?: number | true, scheduleRepeatPeriod?: number,
+   ) => {
+-    if (!isOpen || hasPreparingAttachments) return;
++    if (!isOpen || hasPreparingAttachments || isMakingStrip) return;
+ 
+     const shouldSendScheduled = (shouldSchedule || scheduledAt) && isForMessage && !editingMessage;
+     if (shouldSendScheduled) {
+@@ -619,6 +634,28 @@ const AttachmentModal = ({
+     )));
+   });
+ 
++  const applyFilmstrip = useLastCallback(async (blob: Blob, signal: AbortSignal) => {
++    if (!filmstripSource || !isMakingStrip) return;
++    const photo = await buildAttachment('Filmstrip.jpg', blob, {
++      shouldSendAsSpoiler: filmstripSource.shouldSendAsSpoiler,
++      shouldSendInHighQuality,
++    });
++    if (signal.aborted || !photo.quick) {
++      revokeAttachmentUrls(photo);
++      if (!signal.aborted) throw new Error('Invalid strip');
++      return;
++    }
++    onAttachmentsUpdate((current) => {
++      if (current.length !== 1 || current[0].uniqueId !== filmstripSource.uniqueId) {
++        revokeAttachmentUrls(photo);
++        return current;
++      }
++      setStripPhotoId(photo.uniqueId);
++      return [photo];
++    });
++    closeFilmstrip();
++  });
++
+   const handleResize = useLastCallback(() => {
+     const svg = svgRef.current;
+     if (!svg) {
+@@ -779,6 +816,11 @@ const AttachmentModal = ({
+               {Boolean(!editingMessage) && !hasGifFromPicker && (
+                 <MenuItem icon="add" onClick={handleDocumentSelect}>{lang('Add')}</MenuItem>
+               )}
++              {filmstripSource && isSendingCompressed && (
++                <MenuItem icon="media" onClick={() => setFilmstripId(filmstripSource.uniqueId)}>
++                  {lang('Filmstrip')}
++                </MenuItem>
++              )}
+               {hasMedia && (
+                 <>
+                   {
+@@ -901,6 +943,7 @@ const AttachmentModal = ({
+         >
+           {renderingAttachments.map((attachment, i) => (
+             <AttachmentModalItem
++              className={!isMultiple && attachment.uniqueId === stripPhotoId ? styles.stripPhoto : undefined}
+               attachment={attachment}
+               shouldDisplayCompressed={isSendingCompressed}
+               shouldDisplayGrouped={shouldSendGrouped}
+@@ -1002,6 +1045,9 @@ const AttachmentModal = ({
+           </div>
+         </div>
+       </div>
++      {isMakingStrip && filmstripSource && (
++        <Filmstrip blobUrl={filmstripSource.blobUrl} onClose={closeFilmstrip} onApply={applyFilmstrip} />
++      )}
+       <MediaEditor
+         isOpen={Boolean(editingAttachment)}
+         source={editorSource}
+diff --git a/src/components/middle/composer/Filmstrip.module.scss b/src/components/middle/composer/Filmstrip.module.scss
+new file mode 100644
+index 0000000..3a19580
+--- /dev/null
++++ b/src/components/middle/composer/Filmstrip.module.scss
+@@ -0,0 +1,65 @@
++.stage {
++  overflow: hidden;
++  display: grid;
++  place-items: center;
++
++  height: min(40vh, 22rem);
++  border-radius: 1rem;
++
++  color: var(--color-text-secondary);
++
++  background: var(--color-background-secondary);
++
++  @media (prefers-reduced-motion: no-preference) {
++    transition: opacity 0.15s ease;
++    &[aria-busy='true'] { opacity: 0.74; }
++  }
++}
++
++.image {
++  display: block;
++  width: 100%;
++  height: min(40vh, 22rem);
++  object-fit: contain;
++}
++
++.row {
++  display: grid;
++  grid-template-columns: 1.5rem minmax(0, 1fr) 3.5rem;
++  gap: 0.75rem;
++  align-items: center;
++
++  min-height: 2.75rem;
++
++  font-size: 0.875rem;
++  font-variant-numeric: tabular-nums;
++  text-align: center;
++}
++
++.number {
++  border-radius: 50%;
++
++  font-weight: var(--font-weight-medium);
++  line-height: 1.5rem;
++  color: var(--color-primary);
++
++  background: var(--color-background-secondary);
++}
++
++.slider {
++  cursor: pointer;
++  width: 100%;
++  height: 2rem;
++  accent-color: var(--color-primary);
++  &:focus-visible { outline: 2px solid var(--color-primary); }
++}
++
++.slider::-webkit-slider-runnable-track {
++  height: 0.3125rem;
++  border-radius: 1rem;
++  background: var(--color-interactive-inactive);
++}
++
++.slider::-webkit-slider-thumb {
++  margin-top: -0.3125rem;
++}
+diff --git a/src/components/middle/composer/Filmstrip.tsx b/src/components/middle/composer/Filmstrip.tsx
+new file mode 100644
+index 0000000..122718f
+--- /dev/null
++++ b/src/components/middle/composer/Filmstrip.tsx
+@@ -0,0 +1,121 @@
++import { memo, useEffect, useRef, useState } from '../../../lib/teact/teact';
++
++import { extractStrip, moveMarker } from './helpers/filmstrip';
++
++import useLang from '../../../hooks/useLang';
++import useLastCallback from '../../../hooks/useLastCallback';
++
++import Button from '../../ui/Button';
++import Modal from '../../ui/Modal';
++
++import styles from './Filmstrip.module.scss';
++
++type OwnProps = {
++  blobUrl: string;
++  onApply: (blob: Blob, signal: AbortSignal) => Promise<void>;
++  onClose: NoneToVoidFunction;
++};
++
++const Filmstrip = ({ blobUrl, onApply, onClose }: OwnProps) => {
++  const lang = useLang();
++  const [markers, setMarkers] = useState([100, 500, 900]);
++  const [preview, setPreview] = useState<{ url: string; duration: number; blob: Blob; markers: number[] }>();
++  const [attempt, setAttempt] = useState(0);
++  const [isFailed, setIsFailed] = useState(false);
++  const [isApplying, setIsApplying] = useState(false);
++  const applyRef = useRef<AbortController>();
++
++  useEffect(() => () => applyRef.current?.abort(), []);
++  useEffect(() => {
++    const controller = new AbortController();
++    const { signal } = controller;
++    const timer = window.setTimeout(async () => {
++      try {
++        const { blob, duration } = await extractStrip(blobUrl, markers, signal);
++        if (signal.aborted) return;
++        setPreview({ blob, duration, markers, url: URL.createObjectURL(blob) });
++      } catch {
++        if (!signal.aborted) setIsFailed(true);
++      }
++    }, 85);
++    return () => {
++      controller.abort();
++      window.clearTimeout(timer);
++    };
++  }, [blobUrl, markers, attempt]);
++
++  useEffect(() => () => {
++    if (preview) URL.revokeObjectURL(preview.url);
++  }, [preview]);
++
++  const ready = preview && markers === preview.markers && !isFailed && !isApplying;
++  const apply = useLastCallback(async () => {
++    if (!ready || !preview || applyRef.current) return;
++    const controller = new AbortController();
++    applyRef.current = controller;
++    setIsApplying(true);
++    try {
++      await onApply(preview.blob, controller.signal);
++    } catch {
++      if (controller.signal.aborted) return;
++      applyRef.current = undefined;
++      setIsApplying(false);
++      setIsFailed(true);
++    }
++  });
++
++  return (
++    <Modal isOpen title={lang('Filmstrip')} onClose={onClose} hasCloseButton isSlim>
++      {isFailed ? (
++        <>
++          <p role="alert">{lang('FilmstripError')}</p>
++          <Button
++            isText
++            onClick={() => {
++              setIsFailed(false);
++              setPreview(undefined);
++              setAttempt(attempt + 1);
++            }}
++          >
++            {lang('Retry')}
++          </Button>
++        </>
++      ) : (
++        <>
++          <div className={styles.stage} aria-busy={!ready}>
++            {preview ? (
++              <img className={styles.image} src={preview.url} alt={lang('Filmstrip')} />
++            ) : lang('Loading')}
++          </div>
++          {markers.map((value, i) => {
++            const seconds = (preview?.duration || 0) * value / 1000;
++            const rest = (Math.floor((seconds % 60) * 10) / 10).toFixed(1).padStart(4, '0');
++            const time = `${Math.floor(seconds / 60)}:${rest}`;
++            return (
++              <label key={i} className={styles.row}>
++                <span className={styles.number}>{i + 1}</span>
++                <input
++                  className={styles.slider}
++                  type="range"
++                  dir="ltr"
++                  aria-label={lang('FilmstripFrame', { index: i + 1 })}
++                  aria-valuetext={time}
++                  min={0}
++                  max={999}
++                  step={1}
++                  value={value}
++                  disabled={isApplying || !preview}
++                  onInput={(e) => setMarkers(moveMarker(markers, i, Number(e.currentTarget.value)))}
++                />
++                <span>{time}</span>
++              </label>
++            );
++          })}
++          <Button disabled={!ready} noForcedUpperCase onClick={apply}>{lang('FilmstripUse')}</Button>
++        </>
++      )}
++    </Modal>
++  );
++};
++
++export default memo(Filmstrip);
+diff --git a/src/components/middle/composer/helpers/filmstrip.test.ts b/src/components/middle/composer/helpers/filmstrip.test.ts
+new file mode 100644
+index 0000000..40e37c0
+--- /dev/null
++++ b/src/components/middle/composer/helpers/filmstrip.test.ts
+@@ -0,0 +1,23 @@
++import { describe, expect, test } from 'vitest';
++
++import { extractStrip, getStripLayout, moveMarker } from './filmstrip';
++
++describe('Filmstrip', () => {
++  test('preserves full frames in both orientations', () => {
++    expect(getStripLayout(960, 540)).toMatchObject({ width: 960, height: 1636, dx: 0, dy: 548 });
++    expect(getStripLayout(540, 960)).toMatchObject({ height: 960, width: 1636, dx: 548, dy: 0 });
++    expect(getStripLayout(3840, 2160).height).toBeLessThanOrEqual(1920);
++    expect(() => getStripLayout(0, 0)).toThrow();
++  });
++  test('keeps markers ordered and inside the video', () => {
++    expect(moveMarker([1, 30, 60], 1, 100)).toEqual([1, 59, 60]);
++    expect(moveMarker([1, 30, 60], 0, -5)).toEqual([0, 30, 60]);
++    expect(moveMarker([1, 30, 60], 2, 1000)).toEqual([1, 30, 999]);
++  });
++  test('requires local media and rejects cancelled work', async () => {
++    const c = new AbortController();
++    await expect(extractStrip('https://example.invalid/a.mp4', [1, 2, 3], c.signal)).rejects.toThrow();
++    c.abort();
++    await expect(extractStrip('blob:test', [1, 2, 3], c.signal)).rejects.toThrow();
++  });
++});
+diff --git a/src/components/middle/composer/helpers/filmstrip.ts b/src/components/middle/composer/helpers/filmstrip.ts
+new file mode 100644
+index 0000000..076acb0
+--- /dev/null
++++ b/src/components/middle/composer/helpers/filmstrip.ts
+@@ -0,0 +1,89 @@
++const GAP = 8;
++const MAX_EDGE = 1920;
++
++export function getStripLayout(width: number, height: number) {
++  if (!width || !height || !Number.isFinite(width + height)) throw new Error('No frame');
++  const vertical = width >= height;
++  const scale = Math.min(1, (MAX_EDGE - 2 * GAP) / Math.max(width, height, 3 * Math.min(width, height)));
++  const w = Math.max(1, Math.floor(width * scale));
++  const h = Math.max(1, Math.floor(height * scale));
++
++  return {
++    frameWidth: w,
++    frameHeight: h,
++    width: vertical ? w : w * 3 + GAP * 2,
++    height: vertical ? h * 3 + GAP * 2 : h,
++    dx: vertical ? 0 : w + GAP,
++    dy: vertical ? h + GAP : 0,
++  };
++}
++
++export function moveMarker(markers: number[], index: number, position: number) {
++  const min = index ? markers[index - 1] + 1 : 0;
++  const max = index < 2 ? markers[index + 1] - 1 : 999;
++  return markers.map((value, i) => (index === i ? Math.max(min, Math.min(max, position)) : value));
++}
++
++function waitFor(video: HTMLVideoElement, event: string, signal: AbortSignal) {
++  return new Promise<void>((resolve, reject) => {
++    const timer = window.setTimeout(fail, 8000);
++    function clear() {
++      window.clearTimeout(timer);
++      video.removeEventListener(event, ready);
++      video.removeEventListener('error', fail);
++      signal.removeEventListener('abort', fail);
++    }
++    function fail() {
++      clear();
++      reject(new Error('Cannot decode video'));
++    }
++    function ready() {
++      clear();
++      resolve();
++    }
++    video.addEventListener(event, ready);
++    video.addEventListener('error', fail);
++    signal.addEventListener('abort', fail);
++  });
++}
++
++export async function extractStrip(
++  blobUrl: string, markers: number[], signal: AbortSignal,
++) {
++  if (!blobUrl.startsWith('blob:') || signal.aborted) throw new Error('Local source required');
++  const video = document.createElement('video');
++  video.muted = true;
++  video.playsInline = true;
++  video.preload = 'auto';
++  try {
++    const loaded = waitFor(video, 'loadeddata', signal);
++    video.src = blobUrl;
++    await loaded;
++    const { duration } = video;
++    if (!Number.isFinite(duration) || duration <= 0 || signal.aborted) throw new Error('No duration');
++    const layout = getStripLayout(video.videoWidth, video.videoHeight);
++    const canvas = document.createElement('canvas');
++    canvas.width = layout.width;
++    canvas.height = layout.height;
++    const ctx = canvas.getContext('2d');
++    if (!ctx) throw new Error('No canvas');
++    ctx.fillStyle = '#ffffff';
++    ctx.fillRect(0, 0, canvas.width, canvas.height);
++    for (const [index, marker] of markers.entries()) {
++      const at = marker * duration / 1000;
++      if (video.currentTime !== at) {
++        const seek = waitFor(video, 'seeked', signal);
++        video.currentTime = at;
++        await seek;
++      }
++      if (signal.aborted) throw new Error('Cancelled');
++      ctx.drawImage(video, index * layout.dx, index * layout.dy, layout.frameWidth, layout.frameHeight);
++    }
++    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.94));
++    if (!blob || blob.type !== 'image/jpeg' || signal.aborted) throw new Error('Cannot export');
++    return { blob, duration };
++  } finally {
++    video.removeAttribute('src');
++    video.load();
++  }
++}
+diff --git a/src/types/language.d.ts b/src/types/language.d.ts
+index 59a4731..1f17229 100644
+--- a/src/types/language.d.ts
++++ b/src/types/language.d.ts
+@@ -2503,6 +2503,9 @@ export interface LangPair {
+   'AttachmentMenuUngroupAllMedia': undefined;
+   'AttachmentMenuEnableSpoiler': undefined;
+   'AttachmentMenuDisableSpoiler': undefined;
++  'Filmstrip': undefined;
++  'FilmstripUse': undefined;
++  'FilmstripError': undefined;
+   'AttachmentDragAddItems': undefined;
+   'AttachmentCaptionPlaceholder': undefined;
+   'MessageSummaryTitle': undefined;
+@@ -6015,6 +6018,9 @@ export interface LangPairWithVariables<V = LangVariable> {
+     'status': V;
+     'onlineCount': V;
+   };
++  'FilmstripFrame': {
++    'index': V;
++  };
+   'LeaveGroupTitle': {
+     'group': V;
+   };
+@@ -9168,6 +9174,11 @@ export interface LangKeyGroups {
+       | 'GroupStatusWithOnline';
+     variables: 'onlineCount' | 'status';
+   };
++  'index': {
++    keys:
++      | 'FilmstripFrame';
++    variables: 'index';
++  };
+   'group': {
+     keys:
+       | 'LeaveGroupTitle';
